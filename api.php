@@ -20,6 +20,7 @@ try {
         'delete-prompts' => action_delete_prompts(),
         'set-status' => action_set_status(),
         'export-jsonl' => action_export_jsonl(),
+        'import-jsonl' => action_import_jsonl(),
         'webui-status' => action_webui_status(),
         'start-webui' => action_start_webui(),
         'stop-webui' => action_stop_webui(),
@@ -301,9 +302,48 @@ function action_export_jsonl(): void
     header('Content-Disposition: attachment; filename="' . $filename . '"');
     header('Cache-Control: no-store');
 
-    foreach (db_iter_prompt_rows([], true) as $row) {
+    foreach (db_iter_prompt_export_rows() as $row) {
         echo json_encode($row, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
     }
+}
+
+function action_import_jsonl(): void
+{
+    $file = $_FILES['jsonl'] ?? null;
+
+    if (!is_array($file)) {
+        throw new InvalidArgumentException('Selecciona un archivo JSONL.');
+    }
+
+    $error = (int) ($file['error'] ?? UPLOAD_ERR_NO_FILE);
+
+    if ($error !== UPLOAD_ERR_OK) {
+        throw new RuntimeException(upload_error_message($error));
+    }
+
+    $path = (string) ($file['tmp_name'] ?? '');
+
+    if ($path === '' || !is_uploaded_file($path)) {
+        throw new RuntimeException('No se pudo leer el archivo subido.');
+    }
+
+    $result = db_import_prompt_rows_from_jsonl($path);
+
+    json_response([
+        'ok' => true,
+        'imported' => $result['inserted'],
+        'prompts' => db_list_prompts(),
+    ]);
+}
+
+function upload_error_message(int $error): string
+{
+    return match ($error) {
+        UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE => 'El archivo JSONL excede el limite permitido.',
+        UPLOAD_ERR_PARTIAL => 'El archivo JSONL se subio de forma incompleta.',
+        UPLOAD_ERR_NO_FILE => 'Selecciona un archivo JSONL.',
+        default => 'No se pudo subir el archivo JSONL.',
+    };
 }
 
 function action_webui_status(): void

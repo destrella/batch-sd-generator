@@ -292,6 +292,10 @@ button:disabled {
     opacity: 0.58;
 }
 
+.hidden-file-input {
+    display: none;
+}
+
 .control-panel {
     display: grid;
     gap: 16px;

@@ -161,6 +161,8 @@ function bindTableActions() {
     qs('#delete-selected').addEventListener('click', deleteSelectedPrompts);
     qs('#mark-pending').addEventListener('click', () => setSelectedStatus(false));
     qs('#mark-generated').addEventListener('click', () => setSelectedStatus(true));
+    qs('#import-prompts-jsonl').addEventListener('click', () => qs('#import-prompts-jsonl-file').click());
+    qs('#import-prompts-jsonl-file').addEventListener('change', importPromptsJsonl);
     qs('#include-all').addEventListener('change', updateGenerateButtonText);
     qs('#generate-selected').addEventListener('click', startGeneration);
 }
@@ -563,6 +565,43 @@ async function setSelectedStatus(status) {
     }
 }
 
+async function importPromptsJsonl(event) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+
+    if (!file) {
+        return;
+    }
+
+    const formData = new FormData();
+    formData.append('jsonl', file);
+    qs('#import-prompts-jsonl').disabled = true;
+
+    try {
+        const response = await fetch('api.php?action=import-jsonl', {
+            method: 'POST',
+            body: formData,
+        });
+        const data = await response.json().catch(() => null);
+
+        if (!response.ok || !data?.ok) {
+            throw new Error(data?.error || response.statusText || 'No se pudo importar el JSONL');
+        }
+
+        appState.prompts = data.prompts || [];
+        pruneSelection();
+        renderPromptTable();
+        updateGenerateButtonText();
+        qs('#prompt-count').textContent = `${appState.prompts.length} fila${appState.prompts.length === 1 ? '' : 's'}`;
+        showToast(`${data.imported} fila${data.imported === 1 ? '' : 's'} importada${data.imported === 1 ? '' : 's'}`);
+    } catch (error) {
+        showToast(error.message);
+    } finally {
+        input.value = '';
+        qs('#import-prompts-jsonl').disabled = false;
+    }
+}
+
 function updateGenerateButtonText() {
     const button = qs('#generate-selected');
     const selected = appState.selectedIds.size;
@@ -712,7 +751,7 @@ async function startGeneration() {
 }
 
 function setGenerationButtons(disabled) {
-    ['#generate-selected', '#start-webui', '#delete-selected', '#mark-pending', '#mark-generated'].forEach((selector) => {
+    ['#generate-selected', '#start-webui', '#delete-selected', '#mark-pending', '#mark-generated', '#import-prompts-jsonl'].forEach((selector) => {
         qs(selector).disabled = disabled;
     });
     renderWebuiStatus();

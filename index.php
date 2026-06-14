@@ -157,6 +157,9 @@ db();
                     <button class="ghost-button" type="button" id="clear-selection">Limpiar selección</button>
                 </div>
                 <div class="actions">
+                    <a class="download-link" href="api.php?action=export-jsonl" id="export-prompts-jsonl">Exportar JSONL</a>
+                    <button class="ghost-button" type="button" id="import-prompts-jsonl">Importar JSONL</button>
+                    <input class="hidden-file-input" type="file" id="import-prompts-jsonl-file" accept=".jsonl,application/x-ndjson,application/json">
                     <button class="ghost-button" type="button" id="mark-pending">Marcar pendiente</button>
                     <button class="ghost-button" type="button" id="mark-generated">Marcar generada</button>
                     <button class="danger-button" type="button" id="delete-selected">Eliminar</button>
