@@ -5,11 +5,16 @@ const appState = {
     promptSearch: '',
     webui: null,
     preset: null,
+    settings: null,
+    generators: [],
+    dimensions: [],
     busy: false,
     generationPollTimer: null,
     loggedStarts: new Set(),
     loggedRows: new Set(),
     loggedDone: false,
+    startupErrorShown: false,
+    webuiStarting: false,
 };
 
 const kindLabels = {
@@ -79,6 +84,9 @@ async function loadState() {
         appState.prompts = data.prompts || [];
         appState.webui = data.webui || null;
         appState.preset = data.preset || null;
+        appState.settings = data.settings || null;
+        appState.generators = data.generators || [];
+        appState.dimensions = data.dimension_options || [];
         pruneSelection();
         renderAll();
     } catch (error) {
@@ -101,6 +109,7 @@ function bindForms() {
     qs('#clear-form').addEventListener('click', clearPromptForm);
     qs('#snippet-form').addEventListener('submit', saveSnippet);
     qs('#reset-snippet').addEventListener('click', resetSnippetForm);
+    qs('#generator-select').addEventListener('change', updateGeneratorSetting);
     qs('#edit-form').addEventListener('submit', savePromptEdit);
     qs('#cancel-edit').addEventListener('click', closePromptEditor);
     qs('#close-edit').addEventListener('click', closePromptEditor);
@@ -173,9 +182,12 @@ function bindWebuiActions() {
     qs('#start-webui').addEventListener('click', startWebui);
     qs('#stop-webui').addEventListener('click', stopWebui);
     qs('#refresh-webui').addEventListener('click', refreshWebuiStatus);
+    qs('#webui-model').addEventListener('change', updateModelSetting);
 }
 
 function renderAll() {
+    renderGeneratorSettings();
+    renderDimensionSelects();
     renderSnippetSelects();
     renderEditSnippetSelects();
     renderSnippetLists();
@@ -185,6 +197,62 @@ function renderAll() {
     updateGenerateButtonText();
     updatePromptSearchCount();
     qs('#prompt-count').textContent = `${appState.prompts.length} fila${appState.prompts.length === 1 ? '' : 's'}`;
+}
+
+function selectedGeneratorKey() {
+    return appState.settings?.selected_generator || appState.webui?.generator || 'a1111';
+}
+
+function selectedGeneratorLabel(short = false) {
+    const key = selectedGeneratorKey();
+    const generator = appState.generators.find((item) => item.value === key);
+
+    if (!generator) {
+        return key === 'comfyui' ? 'ComfyUI' : (short ? 'A1111' : 'Automatic1111');
+    }
+
+    return short ? (generator.short_label || generator.label) : generator.label;
+}
+
+function renderGeneratorSettings() {
+    const select = qs('#generator-select');
+
+    if (!select) {
+        return;
+    }
+
+    const current = selectedGeneratorKey();
+    const options = (appState.generators.length ? appState.generators : [
+        { value: 'a1111', label: 'Automatic1111', short_label: 'A1111' },
+        { value: 'comfyui', label: 'ComfyUI', short_label: 'ComfyUI' },
+    ]);
+
+    select.innerHTML = options
+        .map((generator) => `<option value="${escapeHtml(generator.value)}">${escapeHtml(generator.short_label || generator.label)}</option>`)
+        .join('');
+    select.value = current;
+}
+
+function renderDimensionSelects() {
+    const dimensions = appState.dimensions.length ? appState.dimensions : [
+        { value: '3:4', label: 'Legacy vertical · 600×800', width: 600, height: 800 },
+        { value: '4:3', label: 'Legacy horizontal · 800×600', width: 800, height: 600 },
+    ];
+
+    ['#aspect-ratio', '#edit-aspect-ratio'].forEach((selector) => {
+        const select = qs(selector);
+        const current = select.value;
+
+        select.innerHTML = dimensions
+            .map((dimension) => `<option value="${escapeHtml(dimension.value)}">${escapeHtml(dimension.label)}</option>`)
+            .join('');
+
+        if (current && dimensions.some((dimension) => dimension.value === current)) {
+            select.value = current;
+        } else {
+            select.value = dimensions[0]?.value || '3:4';
+        }
+    });
 }
 
 function groupedSnippets(kind) {
@@ -355,6 +423,36 @@ async function saveSnippet(event) {
     }
 }
 
+async function saveSettings(payload, successMessage) {
+    try {
+        const data = await api('save-settings', jsonOptions(payload));
+        appState.settings = data.settings || appState.settings;
+        appState.generators = data.generators || appState.generators;
+        appState.dimensions = data.dimension_options || appState.dimensions;
+        appState.webui = data.webui || appState.webui;
+        appState.preset = data.preset || appState.preset;
+        renderAll();
+        showToast(successMessage);
+    } catch (error) {
+        showToast(error.message);
+        renderAll();
+    }
+}
+
+function updateGeneratorSetting(event) {
+    saveSettings(
+        { selected_generator: event.currentTarget.value },
+        `Generador: ${event.currentTarget.selectedOptions[0]?.textContent || event.currentTarget.value}`,
+    );
+}
+
+function updateModelSetting(event) {
+    saveSettings(
+        { selected_model: event.currentTarget.value },
+        `Modelo: ${event.currentTarget.selectedOptions[0]?.textContent || event.currentTarget.value}`,
+    );
+}
+
 function editSnippet(id) {
     const snippet = appState.snippets.find((item) => Number(item.id) === id);
 
@@ -467,8 +565,14 @@ function updatePromptSearchCount(visibleCount = filteredPromptRows().length) {
         : `${total} fila${total === 1 ? '' : 's'}`;
 }
 
-function rowAspectRatio(row) {
-    return Number(row.width) > Number(row.height) ? '4:3' : '3:4';
+function dimensionValueForRow(row) {
+    const width = Number(row.width);
+    const height = Number(row.height);
+    const match = appState.dimensions.find((dimension) => (
+        Number(dimension.width) === width && Number(dimension.height) === height
+    ));
+
+    return match?.value || (width > height ? '4:3' : '3:4');
 }
 
 function openPromptEditor(id) {
@@ -487,7 +591,7 @@ function openPromptEditor(id) {
     qs('#edit-initial-select').value = row.initial_text_id || '';
     qs('#edit-final-select').value = row.final_text_id || '';
     qs('#edit-negative-select').value = row.negative_text_id || '';
-    qs('#edit-aspect-ratio').value = rowAspectRatio(row);
+    qs('#edit-aspect-ratio').value = dimensionValueForRow(row);
     qs('#edit-status').checked = Number(row.status) === 1;
     updateEditGeneratedTexts();
 
@@ -666,18 +770,70 @@ function renderWebuiStatus() {
     const webui = appState.webui || {};
     const pill = qs('#webui-status-pill');
     const running = Boolean(webui.running);
+    const generatorLabel = webui.generator_label || selectedGeneratorLabel();
+    const generatorShortLabel = webui.generator_short_label || selectedGeneratorLabel(true);
 
     pill.textContent = running ? 'Activo' : 'Sin conexión';
+    pill.title = webui.error || '';
     pill.classList.toggle('is-live', running);
     qs('#start-webui').disabled = running || appState.busy;
     qs('#stop-webui').disabled = !running;
+    qs('#start-webui').textContent = `Iniciar ${generatorShortLabel}`;
+    qs('#stop-webui').textContent = `Detener ${generatorShortLabel}`;
     qs('#webui-api').textContent = webui.api_base || 'http://127.0.0.1:7860';
-    qs('#webui-model').textContent = webui.current_model || webui.target_model || 'cyberrealistic_v100Redux';
+    renderModelSelect(webui);
     qs('#webui-output').textContent = webui.output_dir || '';
+    renderWebuiStatusNote(webui, running, generatorLabel);
 
     if (appState.preset) {
-        qs('#generation-preset').textContent = `${appState.preset.steps} steps · ${appState.preset.sampler} · ${appState.preset.schedule_type}`;
+        qs('#generation-preset').textContent = `${generatorLabel} · ${appState.preset.steps} steps · ${appState.preset.sampler} · ${appState.preset.schedule_type}`;
     }
+}
+
+function renderWebuiStatusNote(webui, running, generatorLabel) {
+    const note = qs('#webui-status-note');
+
+    if (!note) {
+        return;
+    }
+
+    note.classList.remove('is-visible', 'is-error');
+
+    if (running) {
+        note.textContent = `${generatorLabel} activo. La API respondió correctamente.`;
+        note.classList.add('is-visible');
+        return;
+    }
+
+    if (appState.webuiStarting && !running) {
+        note.textContent = `Iniciando ${generatorLabel}. La API todavía no responde.`;
+        note.classList.add('is-visible');
+        return;
+    }
+
+    if (webui.error) {
+        note.textContent = `No se pudo conectar: ${webui.error}`;
+        note.classList.add('is-visible', 'is-error');
+    } else {
+        note.textContent = '';
+    }
+}
+
+function renderModelSelect(webui) {
+    const select = qs('#webui-model');
+    const models = Array.isArray(webui.models) ? webui.models : [];
+    const selected = webui.selected_model || webui.current_model || webui.target_model || appState.preset?.model || '';
+    const options = models.length ? models : (selected ? [{ value: selected, label: selected }] : []);
+
+    select.innerHTML = options
+        .map((model) => `<option value="${escapeHtml(model.value)}">${escapeHtml(model.label || model.value)}</option>`)
+        .join('');
+
+    if (selected && options.some((model) => model.value === selected)) {
+        select.value = selected;
+    }
+
+    select.disabled = appState.busy || options.length === 0;
 }
 
 async function refreshWebuiStatus(options = {}) {
@@ -685,9 +841,13 @@ async function refreshWebuiStatus(options = {}) {
         const data = await api('webui-status');
         appState.webui = data.webui || null;
         appState.preset = data.preset || appState.preset;
+        appState.settings = data.settings || appState.settings;
+        appState.generators = data.generators || appState.generators;
+        appState.dimensions = data.dimension_options || appState.dimensions;
         renderWebuiStatus();
         if (!options.silent) {
-            showToast(appState.webui?.running ? 'Automatic1111 activo' : 'Automatic1111 sin conexión');
+            const label = appState.webui?.generator_short_label || selectedGeneratorLabel(true);
+            showToast(appState.webui?.running ? `${label} activo` : `${label} sin conexión`);
         }
     } catch (error) {
         if (!options.silent) {
@@ -699,14 +859,20 @@ async function refreshWebuiStatus(options = {}) {
 async function startWebui() {
     const button = qs('#start-webui');
     button.disabled = true;
+    appState.startupErrorShown = false;
+    appState.webuiStarting = true;
 
     try {
         const data = await api('start-webui', jsonOptions({}));
         appState.webui = data.webui?.status || data.webui || null;
+        appState.settings = data.settings || appState.settings;
+        appState.preset = data.preset || appState.preset;
+        appState.webuiStarting = Boolean(data.webui?.started && !appState.webui?.running);
         renderWebuiStatus();
         showToast(data.webui?.message || 'Solicitud enviada');
         pollWebuiStartup(20);
     } catch (error) {
+        appState.webuiStarting = false;
         showToast(error.message);
     } finally {
         button.disabled = false;
@@ -715,18 +881,23 @@ async function startWebui() {
 }
 
 async function stopWebui() {
-    if (!window.confirm('Detener Automatic1111? Si hay una generación en curso se interrumpirá.')) {
+    const label = appState.webui?.generator_short_label || selectedGeneratorLabel(true);
+
+    if (!window.confirm(`Detener ${label}? Si hay una generación en curso se interrumpirá.`)) {
         return;
     }
 
     const button = qs('#stop-webui');
     button.disabled = true;
+    appState.webuiStarting = false;
 
     try {
         const data = await api('stop-webui', jsonOptions({}));
         appState.webui = data.webui?.status || null;
+        appState.settings = data.settings || appState.settings;
+        appState.preset = data.preset || appState.preset;
         renderWebuiStatus();
-        showToast(data.webui?.message || 'Automatic1111 detenido');
+        showToast(data.webui?.message || `${label} detenido`);
     } catch (error) {
         showToast(error.message);
     } finally {
@@ -736,6 +907,8 @@ async function stopWebui() {
 
 async function pollWebuiStartup(remaining) {
     if (remaining <= 0) {
+        appState.webuiStarting = false;
+        renderWebuiStatus();
         return;
     }
 
@@ -749,9 +922,20 @@ async function pollWebuiStartup(remaining) {
 
     appState.webui = data.webui || null;
     appState.preset = data.preset || appState.preset;
+    appState.settings = data.settings || appState.settings;
+    appState.generators = data.generators || appState.generators;
+    appState.dimensions = data.dimension_options || appState.dimensions;
     renderWebuiStatus();
 
-    if (!appState.webui?.running) {
+    if (appState.webui?.running) {
+        appState.webuiStarting = false;
+        renderWebuiStatus();
+    } else {
+        if (remaining <= 1 && appState.webui?.error && !appState.startupErrorShown) {
+            appState.startupErrorShown = true;
+            showToast(`${selectedGeneratorLabel(true)} no inició: ${appState.webui.error}`);
+        }
+
         pollWebuiStartup(remaining - 1);
     }
 }
@@ -782,7 +966,7 @@ async function startGeneration() {
 
         await consumeGenerationStream(response.body);
     } catch (error) {
-        const lostMessage = 'Se perdió la conexión con el progreso. Automatic1111 puede seguir generando; actualiza el estado para comprobarlo.';
+        const lostMessage = `Se perdió la conexión con el progreso. ${selectedGeneratorLabel(true)} puede seguir generando; actualiza el estado para comprobarlo.`;
         appendLog(lostMessage, 'is-error');
         appendLog(error.message, 'is-error');
         showToast(lostMessage);
@@ -796,7 +980,7 @@ async function startGeneration() {
 }
 
 function setGenerationButtons(disabled) {
-    ['#generate-selected', '#start-webui', '#delete-selected', '#mark-pending', '#mark-generated', '#import-prompts-jsonl'].forEach((selector) => {
+    ['#generate-selected', '#start-webui', '#delete-selected', '#mark-pending', '#mark-generated', '#import-prompts-jsonl', '#webui-model', '#generator-select'].forEach((selector) => {
         qs(selector).disabled = disabled;
     });
     renderWebuiStatus();
@@ -836,8 +1020,9 @@ function handleGenerationEvent(event) {
     updateProgressTiming(event);
 
     if (event.type === 'start') {
+        appState.preset = event.preset || appState.preset;
         qs('#progress-summary').textContent = `0 / ${event.total}`;
-        appendLog(`Total: ${event.total}`);
+        appendLog(`${event.generator_label || selectedGeneratorLabel()}: ${event.total} fila${event.total === 1 ? '' : 's'}`);
         return;
     }
 

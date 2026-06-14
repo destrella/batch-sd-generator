@@ -14,6 +14,7 @@ try {
         'snippets' => action_snippets(),
         'save-snippet' => action_save_snippet(),
         'delete-snippet' => action_delete_snippet(),
+        'save-settings' => action_save_settings(),
         'save-prompt' => action_save_prompt(),
         'update-prompt' => action_update_prompt(),
         'prompts' => action_prompts(),
@@ -44,6 +45,9 @@ function action_state(): void
         'prompts' => db_list_prompts(),
         'webui' => webui_status(),
         'preset' => generation_preset_for_client(),
+        'settings' => app_settings_read(),
+        'generators' => generator_options_for_client(),
+        'dimension_options' => dimension_options_for_client(),
     ]);
 }
 
@@ -109,6 +113,20 @@ function action_delete_snippet(): void
     seed_default_snippets(db());
 
     json_response(['ok' => true, 'snippets' => db_list_snippets()]);
+}
+
+function action_save_settings(): void
+{
+    $settings = app_settings_update(request_json());
+
+    json_response([
+        'ok' => true,
+        'settings' => $settings,
+        'generators' => generator_options_for_client(),
+        'dimension_options' => dimension_options_for_client(),
+        'webui' => webui_status(),
+        'preset' => generation_preset_for_client(),
+    ]);
 }
 
 function action_save_prompt(): void
@@ -348,17 +366,34 @@ function upload_error_message(int $error): string
 
 function action_webui_status(): void
 {
-    json_response(['ok' => true, 'webui' => webui_status(), 'preset' => generation_preset_for_client()]);
+    json_response([
+        'ok' => true,
+        'webui' => webui_status(),
+        'preset' => generation_preset_for_client(),
+        'settings' => app_settings_read(),
+        'generators' => generator_options_for_client(),
+        'dimension_options' => dimension_options_for_client(),
+    ]);
 }
 
 function action_start_webui(): void
 {
-    json_response(['ok' => true, 'webui' => webui_start()]);
+    json_response([
+        'ok' => true,
+        'webui' => webui_start(),
+        'settings' => app_settings_read(),
+        'preset' => generation_preset_for_client(),
+    ]);
 }
 
 function action_stop_webui(): void
 {
-    json_response(['ok' => true, 'webui' => webui_stop()]);
+    json_response([
+        'ok' => true,
+        'webui' => webui_stop(),
+        'settings' => app_settings_read(),
+        'preset' => generation_preset_for_client(),
+    ]);
 }
 
 function action_generate(): void

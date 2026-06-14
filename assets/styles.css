@@ -325,6 +325,33 @@ button:disabled {
     white-space: nowrap;
 }
 
+.status-note {
+    display: none;
+    margin: -4px 0 0;
+    color: var(--muted);
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.4;
+}
+
+.status-note.is-visible {
+    display: block;
+}
+
+.status-note.is-error {
+    color: var(--coral);
+}
+
+.status-grid select {
+    min-height: 34px;
+    padding: 0 9px;
+    font-size: 13px;
+}
+
+#generator-select {
+    margin-bottom: 2px;
+}
+
 .check-field {
     display: inline-flex;
     align-items: center;

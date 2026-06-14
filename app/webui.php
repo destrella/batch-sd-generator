@@ -11,9 +11,14 @@ function webui_url(string $path): string
     return rtrim(WEBUI_API_BASE, '/') . '/' . ltrim($path, '/');
 }
 
-function webui_request(string $method, string $path, ?array $payload = null, float $timeout = 8.0): array
+function comfyui_url(string $path): string
 {
-    $ch = curl_init(webui_url($path));
+    return rtrim(COMFYUI_API_BASE, '/') . '/' . ltrim($path, '/');
+}
+
+function http_json_request(string $baseUrl, string $method, string $path, ?array $payload = null, float $timeout = 8.0): array
+{
+    $ch = curl_init(rtrim($baseUrl, '/') . '/' . ltrim($path, '/'));
 
     $headers = ['Accept: application/json'];
     $options = [
@@ -52,17 +57,73 @@ function webui_request(string $method, string $path, ?array $payload = null, flo
     ];
 }
 
+function webui_request(string $method, string $path, ?array $payload = null, float $timeout = 8.0): array
+{
+    return http_json_request(WEBUI_API_BASE, $method, $path, $payload, $timeout);
+}
+
+function comfyui_request(string $method, string $path, ?array $payload = null, float $timeout = 8.0): array
+{
+    return http_json_request(COMFYUI_API_BASE, $method, $path, $payload, $timeout);
+}
+
 function webui_status(): array
 {
+    return generator_status(selected_generator());
+}
+
+function webui_start(): array
+{
+    return generator_start(selected_generator());
+}
+
+function webui_stop(): array
+{
+    return generator_stop(selected_generator());
+}
+
+function generator_status(string $generator): array
+{
+    return match (require_generator($generator)) {
+        'comfyui' => comfyui_status(),
+        default => automatic1111_status(),
+    };
+}
+
+function generator_start(string $generator): array
+{
+    return match (require_generator($generator)) {
+        'comfyui' => comfyui_start(),
+        default => automatic1111_start(),
+    };
+}
+
+function generator_stop(string $generator): array
+{
+    return match (require_generator($generator)) {
+        'comfyui' => comfyui_stop(),
+        default => automatic1111_stop(),
+    };
+}
+
+function automatic1111_status(): array
+{
     $models = webui_request('GET', '/sdapi/v1/sd-models', null, 3.0);
+    $selectedModel = selected_model('a1111');
 
     if (!$models['ok']) {
         return [
             'running' => false,
+            'generator' => 'a1111',
+            'generator_label' => generator_label('a1111'),
+            'generator_short_label' => generator_label('a1111', true),
             'api_base' => WEBUI_API_BASE,
             'webui_dir' => WEBUI_DIR,
             'log_file' => WEBUI_LOG,
             'output_dir' => automatic1111_output_dir(),
+            'target_model' => $selectedModel,
+            'selected_model' => $selectedModel,
+            'models' => automatic1111_available_models(),
             'error' => $models['error'] ?: 'Automatic1111 no responde.',
         ];
     }
@@ -76,17 +137,22 @@ function webui_status(): array
 
     return [
         'running' => true,
+        'generator' => 'a1111',
+        'generator_label' => generator_label('a1111'),
+        'generator_short_label' => generator_label('a1111', true),
         'api_base' => WEBUI_API_BASE,
         'webui_dir' => WEBUI_DIR,
         'log_file' => WEBUI_LOG,
         'output_dir' => automatic1111_output_dir(),
-        'target_model' => MODEL_CHECKPOINT,
+        'target_model' => $selectedModel,
+        'selected_model' => $selectedModel,
         'current_model' => $currentModel,
-        'model_available' => webui_model_available($models['data'] ?? []),
+        'models' => automatic1111_available_models($models['data'] ?? []),
+        'model_available' => webui_model_available($models['data'] ?? [], $selectedModel),
     ];
 }
 
-function webui_model_available(array $models): bool
+function webui_model_available(array $models, string $targetModel): bool
 {
     foreach ($models as $model) {
         $title = (string) ($model['title'] ?? '');
@@ -94,9 +160,12 @@ function webui_model_available(array $models): bool
         $filename = (string) ($model['filename'] ?? '');
 
         if (
-            stripos($title, MODEL_CHECKPOINT) !== false ||
-            stripos($modelName, MODEL_CHECKPOINT) !== false ||
-            stripos($filename, MODEL_CHECKPOINT) !== false
+            $title === $targetModel ||
+            $modelName === $targetModel ||
+            basename($filename) === $targetModel ||
+            stripos($title, $targetModel) !== false ||
+            stripos($modelName, $targetModel) !== false ||
+            stripos($filename, $targetModel) !== false
         ) {
             return true;
         }
@@ -105,9 +174,101 @@ function webui_model_available(array $models): bool
     return false;
 }
 
-function webui_start(): array
+function model_options_from_files(string $directory, bool $stripExtension): array
 {
-    $status = webui_status();
+    if (!is_dir($directory)) {
+        return [];
+    }
+
+    $extensions = ['safetensors', 'ckpt', 'pt', 'pth'];
+    $files = [];
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS)
+    );
+
+    foreach ($iterator as $fileInfo) {
+        if (!$fileInfo instanceof SplFileInfo || !$fileInfo->isFile()) {
+            continue;
+        }
+
+        $extension = strtolower($fileInfo->getExtension());
+
+        if (!in_array($extension, $extensions, true)) {
+            continue;
+        }
+
+        $relative = substr($fileInfo->getPathname(), strlen(rtrim($directory, DIRECTORY_SEPARATOR)) + 1);
+        $relative = str_replace(DIRECTORY_SEPARATOR, '/', $relative);
+        $value = $stripExtension ? preg_replace('/\.[^.]+$/', '', $relative) : $relative;
+        $files[] = [
+            'value' => (string) $value,
+            'label' => (string) $value,
+        ];
+    }
+
+    usort($files, static fn (array $a, array $b): int => strcasecmp($a['label'], $b['label']));
+
+    return $files;
+}
+
+function ensure_model_option(array $models, string $selectedModel): array
+{
+    if ($selectedModel === '') {
+        return $models;
+    }
+
+    foreach ($models as $model) {
+        if ((string) ($model['value'] ?? '') === $selectedModel) {
+            return $models;
+        }
+    }
+
+    array_unshift($models, [
+        'value' => $selectedModel,
+        'label' => $selectedModel,
+    ]);
+
+    return $models;
+}
+
+function automatic1111_available_models(?array $apiModels = null): array
+{
+    $selectedModel = selected_model('a1111');
+    $models = [];
+
+    if (is_array($apiModels)) {
+        foreach ($apiModels as $model) {
+            $value = (string) ($model['model_name'] ?? $model['title'] ?? '');
+            $title = (string) ($model['title'] ?? $value);
+
+            if ($value === '') {
+                continue;
+            }
+
+            $models[] = [
+                'value' => $value,
+                'label' => $title,
+            ];
+        }
+    }
+
+    if ($models === []) {
+        $models = model_options_from_files(WEBUI_DIR . '/models/Stable-diffusion', true);
+    }
+
+    return ensure_model_option($models, $selectedModel);
+}
+
+function comfyui_available_models(): array
+{
+    $models = model_options_from_files(COMFYUI_DIR . '/models/checkpoints', false);
+
+    return ensure_model_option($models, selected_model('comfyui'));
+}
+
+function automatic1111_start(): array
+{
+    $status = automatic1111_status();
 
     if ($status['running']) {
         return ['started' => false, 'message' => 'Automatic1111 ya esta activo.', 'status' => $status];
@@ -120,7 +281,7 @@ function webui_start(): array
     ensure_data_directory();
 
     $command = sprintf(
-        'cd %s && HOME=%s nohup ./webui.sh --api --port %d >> %s 2>&1 < /dev/null & echo $!',
+        'cd %s && (HOME=%s nohup ./webui.sh --api --port %d >> %s 2>&1 < /dev/null & echo $!)',
         escapeshellarg(WEBUI_DIR),
         escapeshellarg('/Users/destrella'),
         WEBUI_PORT,
@@ -142,11 +303,11 @@ function webui_start(): array
         'started' => true,
         'pid' => $pid,
         'message' => 'Automatic1111 se esta iniciando. Puede tardar unos minutos.',
-        'status' => webui_status(),
+        'status' => automatic1111_status(),
     ];
 }
 
-function webui_stop(): array
+function automatic1111_stop(): array
 {
     webui_request('POST', '/sdapi/v1/interrupt', [], 2.0);
 
@@ -158,7 +319,7 @@ function webui_stop(): array
         return [
             'stopped' => false,
             'message' => 'No encontre procesos de Automatic1111 iniciados en el puerto ' . WEBUI_PORT . '.',
-            'status' => webui_status(),
+            'status' => automatic1111_status(),
         ];
     }
 
@@ -178,7 +339,7 @@ function webui_stop(): array
         'stopped' => true,
         'pids' => $pids,
         'message' => 'Automatic1111 fue detenido.',
-        'status' => webui_status(),
+        'status' => automatic1111_status(),
     ];
 }
 
@@ -233,8 +394,10 @@ function webui_kill_processes(array $pids, string $signal): void
     exec($command);
 }
 
-function webui_txt2img_payload(array $row): array
+function webui_txt2img_payload(array $row, ?string $model = null): array
 {
+    $model = $model === null ? selected_model('a1111') : $model;
+
     return [
         'prompt' => (string) $row['prompt'],
         'negative_prompt' => (string) ($row['negative_prompt'] ?? ''),
@@ -255,7 +418,8 @@ function webui_txt2img_payload(array $row): array
         'save_images' => true,
         'send_images' => false,
         'override_settings' => [
-            'sd_model_checkpoint' => MODEL_CHECKPOINT,
+            'sd_model_checkpoint' => $model,
+            'enable_pnginfo' => true,
         ],
         'override_settings_restore_afterwards' => false,
     ];
@@ -302,6 +466,8 @@ function stream_generate_selection(array $ids, bool $includeAll): void
     $current = 0;
     $currentRowStartedAt = null;
     $total = db_count_prompt_rows($ids, $includeAll);
+    $generator = selected_generator();
+    $generatorLabel = generator_label($generator);
 
     $decorate = static function (array $event) use (&$completedCount, &$completedDuration, &$currentRowStartedAt, $batchStartedAt, $total): array {
         $elapsed = max(0.0, microtime(true) - $batchStartedAt);
@@ -351,7 +517,9 @@ function stream_generate_selection(array $ids, bool $includeAll): void
     $emit([
         'type' => 'start',
         'total' => $total,
-        'preset' => generation_preset_for_client(),
+        'generator' => $generator,
+        'generator_label' => $generatorLabel,
+        'preset' => generation_preset_for_client($generator),
     ]);
 
     if ($total === 0) {
@@ -359,10 +527,10 @@ function stream_generate_selection(array $ids, bool $includeAll): void
         return;
     }
 
-    $status = webui_status();
+    $status = generator_status($generator);
 
     if (!$status['running']) {
-        $emit(['type' => 'error', 'message' => 'Automatic1111 no esta activo. Usa el boton de inicio primero.']);
+        $emit(['type' => 'error', 'message' => $generatorLabel . ' no esta activo. Usa el boton de inicio primero.']);
         $emit(['type' => 'done']);
         return;
     }
@@ -379,7 +547,7 @@ function stream_generate_selection(array $ids, bool $includeAll): void
             'total' => $total,
         ]);
 
-        $result = webui_generate_one($row, $current, $total, $emit);
+        $result = generator_generate_one($generator, $row, $current, $total, $emit);
         $duration = max(0.0, microtime(true) - $currentRowStartedAt);
 
         if ($result['ok']) {
@@ -411,7 +579,15 @@ function stream_generate_selection(array $ids, bool $includeAll): void
     ]);
 }
 
-function webui_generate_one(array $row, int $current, int $total, callable $emit): array
+function generator_generate_one(string $generator, array $row, int $current, int $total, callable $emit): array
+{
+    return match (require_generator($generator)) {
+        'comfyui' => comfyui_generate_one($row, $current, $total, $emit),
+        default => automatic1111_generate_one($row, $current, $total, $emit),
+    };
+}
+
+function automatic1111_generate_one(array $row, int $current, int $total, callable $emit): array
 {
     $payload = webui_txt2img_payload($row);
     $ch = curl_init(webui_url('/sdapi/v1/txt2img'));
@@ -500,5 +676,514 @@ function webui_progress_event(int $current, int $total): array
         'job_count' => (int) ($state['job_count'] ?? 0),
         'eta_relative' => (float) ($data['eta_relative'] ?? 0),
         'textinfo' => (string) ($data['textinfo'] ?? ''),
+    ];
+}
+
+function comfyui_status(): array
+{
+    $status = comfyui_request('GET', '/system_stats', null, 3.0);
+    $selectedModel = selected_model('comfyui');
+
+    if (!$status['ok']) {
+        return [
+            'running' => false,
+            'generator' => 'comfyui',
+            'generator_label' => generator_label('comfyui'),
+            'generator_short_label' => generator_label('comfyui', true),
+            'api_base' => COMFYUI_API_BASE,
+            'webui_dir' => COMFYUI_DIR,
+            'runtime_dir' => COMFYUI_RUNTIME_DIR,
+            'log_file' => COMFYUI_LOG,
+            'output_dir' => comfyui_output_dir(),
+            'target_model' => $selectedModel,
+            'selected_model' => $selectedModel,
+            'current_model' => $selectedModel,
+            'models' => comfyui_available_models(),
+            'model_available' => comfyui_model_available($selectedModel),
+            'error' => $status['error'] ?: 'ComfyUI no responde.',
+        ];
+    }
+
+    return [
+        'running' => true,
+        'generator' => 'comfyui',
+        'generator_label' => generator_label('comfyui'),
+        'generator_short_label' => generator_label('comfyui', true),
+        'api_base' => COMFYUI_API_BASE,
+        'webui_dir' => COMFYUI_DIR,
+        'runtime_dir' => COMFYUI_RUNTIME_DIR,
+        'log_file' => COMFYUI_LOG,
+        'output_dir' => comfyui_output_dir(),
+        'target_model' => $selectedModel,
+        'selected_model' => $selectedModel,
+        'current_model' => $selectedModel,
+        'models' => comfyui_available_models(),
+        'model_available' => comfyui_model_available($selectedModel),
+    ];
+}
+
+function comfyui_model_available(string $selectedModel): bool
+{
+    foreach (comfyui_available_models() as $model) {
+        if ((string) ($model['value'] ?? '') === $selectedModel) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+function comfyui_start(): array
+{
+    $status = comfyui_status();
+
+    if ($status['running']) {
+        return ['started' => false, 'message' => 'ComfyUI ya esta activo.', 'status' => $status];
+    }
+
+    if (!is_dir(COMFYUI_RUNTIME_DIR) || !is_file(COMFYUI_RUNTIME_DIR . '/main.py')) {
+        throw new RuntimeException('No se encontro el runtime de ComfyUI en ' . COMFYUI_RUNTIME_DIR);
+    }
+
+    if (!is_file(COMFYUI_PYTHON)) {
+        throw new RuntimeException('No se encontro Python de ComfyUI en ' . COMFYUI_PYTHON);
+    }
+
+    if (!is_dir(COMFYUI_FRONTEND_ROOT) || !is_file(COMFYUI_FRONTEND_ROOT . '/index.html')) {
+        throw new RuntimeException('No se encontro el frontend de ComfyUI en ' . COMFYUI_FRONTEND_ROOT);
+    }
+
+    if (!is_dir(COMFYUI_OUTPUT_DIR) && !mkdir(COMFYUI_OUTPUT_DIR, 0775, true) && !is_dir(COMFYUI_OUTPUT_DIR)) {
+        throw new RuntimeException('No se pudo crear la carpeta de salida de ComfyUI en ' . COMFYUI_OUTPUT_DIR);
+    }
+
+    ensure_data_directory();
+
+    $command = sprintf(
+        'cd %s && (HOME=%s nohup %s main.py --base-directory %s --front-end-root %s --output-directory %s --listen 127.0.0.1 --port %d --disable-auto-launch >> %s 2>&1 < /dev/null & echo $!)',
+        escapeshellarg(COMFYUI_RUNTIME_DIR),
+        escapeshellarg('/Users/destrella'),
+        escapeshellarg(COMFYUI_PYTHON),
+        escapeshellarg(COMFYUI_DIR),
+        escapeshellarg(COMFYUI_FRONTEND_ROOT),
+        escapeshellarg(COMFYUI_OUTPUT_DIR),
+        COMFYUI_PORT,
+        escapeshellarg(COMFYUI_LOG)
+    );
+
+    $output = [];
+    $code = 0;
+    exec($command, $output, $code);
+
+    if ($code !== 0 || $output === []) {
+        throw new RuntimeException('No se pudo iniciar ComfyUI. Revisa ' . COMFYUI_LOG);
+    }
+
+    $pid = trim((string) $output[0]);
+    file_put_contents(COMFYUI_PID_FILE, $pid);
+
+    return [
+        'started' => true,
+        'pid' => $pid,
+        'message' => 'ComfyUI se esta iniciando. Puede tardar unos minutos.',
+        'status' => comfyui_status(),
+    ];
+}
+
+function comfyui_stop(): array
+{
+    comfyui_request('POST', '/interrupt', ['prompt_id' => null], 2.0);
+
+    $pids = comfyui_find_process_ids();
+
+    if ($pids === []) {
+        @unlink(COMFYUI_PID_FILE);
+
+        return [
+            'stopped' => false,
+            'message' => 'No encontre procesos de ComfyUI iniciados en el puerto ' . COMFYUI_PORT . '.',
+            'status' => comfyui_status(),
+        ];
+    }
+
+    webui_kill_processes($pids, 'TERM');
+    usleep(900000);
+
+    $remaining = comfyui_find_process_ids();
+
+    if ($remaining !== []) {
+        webui_kill_processes($remaining, 'KILL');
+        usleep(300000);
+    }
+
+    @unlink(COMFYUI_PID_FILE);
+
+    return [
+        'stopped' => true,
+        'pids' => $pids,
+        'message' => 'ComfyUI fue detenido.',
+        'status' => comfyui_status(),
+    ];
+}
+
+function comfyui_find_process_ids(): array
+{
+    $patterns = [
+        'main.py --base-directory ' . COMFYUI_DIR . ' --listen 127.0.0.1 --port ' . COMFYUI_PORT,
+        'ComfyUI.*main.py.*--port ' . COMFYUI_PORT,
+    ];
+    $pids = [];
+    $self = getmypid();
+
+    foreach ($patterns as $pattern) {
+        $output = [];
+        exec('pgrep -f ' . escapeshellarg($pattern), $output);
+
+        foreach ($output as $line) {
+            $pid = filter_var(trim($line), FILTER_VALIDATE_INT);
+
+            if ($pid !== false && $pid > 1 && $pid !== $self) {
+                $pids[] = (int) $pid;
+            }
+        }
+    }
+
+    if (is_file(COMFYUI_PID_FILE)) {
+        $pid = filter_var(trim((string) file_get_contents(COMFYUI_PID_FILE)), FILTER_VALIDATE_INT);
+
+        if ($pid !== false && $pid > 1 && $pid !== $self) {
+            $pids[] = (int) $pid;
+        }
+    }
+
+    $pids = array_values(array_unique($pids));
+    rsort($pids);
+
+    return $pids;
+}
+
+function comfyui_generate_one(array $row, int $current, int $total, callable $emit): array
+{
+    $workflow = comfyui_a1111_hires_workflow($row);
+    $metadata = comfyui_generation_metadata($row, $workflow);
+    $response = comfyui_request('POST', '/prompt', [
+        'prompt' => $workflow,
+        'client_id' => 'batch-sd-generator',
+        'extra_data' => [
+            'extra_pnginfo' => $metadata,
+        ],
+    ], 10.0);
+
+    if (!$response['ok'] || !is_array($response['data'])) {
+        $detail = $response['body'] !== '' ? ': ' . $response['body'] : '';
+
+        return [
+            'ok' => false,
+            'message' => 'ComfyUI no acepto el workflow' . $detail,
+        ];
+    }
+
+    $promptId = (string) ($response['data']['prompt_id'] ?? '');
+
+    if ($promptId === '') {
+        return ['ok' => false, 'message' => 'ComfyUI no devolvio prompt_id.'];
+    }
+
+    $startedAt = microtime(true);
+    $lastEmit = 0.0;
+
+    while (true) {
+        $history = comfyui_request('GET', '/history/' . rawurlencode($promptId), null, 5.0);
+
+        if ($history['ok'] && is_array($history['data']) && isset($history['data'][$promptId])) {
+            $entry = $history['data'][$promptId];
+            $status = is_array($entry['status'] ?? null) ? $entry['status'] : [];
+            $completed = (bool) ($status['completed'] ?? false);
+            $messages = is_array($status['messages'] ?? null) ? $status['messages'] : [];
+            $errors = comfyui_status_errors($messages);
+
+            if ($errors !== []) {
+                return ['ok' => false, 'message' => implode(' ', $errors)];
+            }
+
+            if ($completed) {
+                $saved = comfyui_saved_images($entry);
+                $message = $saved === [] ? 'Imagen guardada por ComfyUI.' : 'ComfyUI guardo ' . implode(', ', $saved) . '.';
+
+                return ['ok' => true, 'message' => $message];
+            }
+        }
+
+        $now = microtime(true);
+
+        if ($now - $lastEmit >= 1.2) {
+            $lastEmit = $now;
+            $elapsed = max(0.0, $now - $startedAt);
+            $phase = comfyui_prompt_phase($promptId);
+
+            $emit([
+                'type' => 'progress',
+                'current' => $current,
+                'total' => $total,
+                'overall_progress' => ($current - 1) / max(1, $total),
+                'row_progress' => 0,
+                'progress_available' => false,
+                'phase' => $phase,
+                'step' => 0,
+                'steps' => 0,
+                'textinfo' => 'ComfyUI ejecutando workflow (' . format_seconds_short($elapsed) . ')',
+            ]);
+        }
+
+        usleep(350000);
+    }
+}
+
+function comfyui_status_errors(array $messages): array
+{
+    $errors = [];
+
+    foreach ($messages as $message) {
+        if (!is_array($message) || ($message[0] ?? '') !== 'execution_error') {
+            continue;
+        }
+
+        $payload = is_array($message[1] ?? null) ? $message[1] : [];
+        $errors[] = 'ComfyUI: ' . (string) ($payload['exception_message'] ?? 'Error de ejecucion.');
+    }
+
+    return $errors;
+}
+
+function comfyui_saved_images(array $entry): array
+{
+    $outputs = is_array($entry['outputs'] ?? null) ? $entry['outputs'] : [];
+    $saved = [];
+
+    foreach ($outputs as $output) {
+        if (!is_array($output['images'] ?? null)) {
+            continue;
+        }
+
+        foreach ($output['images'] as $image) {
+            if (!is_array($image)) {
+                continue;
+            }
+
+            $filename = (string) ($image['filename'] ?? '');
+
+            if ($filename !== '') {
+                $saved[] = $filename;
+            }
+        }
+    }
+
+    return $saved;
+}
+
+function comfyui_prompt_phase(string $promptId): string
+{
+    $queue = comfyui_request('GET', '/queue', null, 3.0);
+
+    if (!$queue['ok'] || !is_array($queue['data'])) {
+        return 'ComfyUI';
+    }
+
+    foreach (['queue_running', 'queue_pending'] as $key) {
+        $items = is_array($queue['data'][$key] ?? null) ? $queue['data'][$key] : [];
+
+        foreach ($items as $item) {
+            if (!is_array($item) || !isset($item[1])) {
+                continue;
+            }
+
+            if ((string) $item[1] === $promptId) {
+                return $key === 'queue_running' ? 'ComfyUI ejecutando workflow' : 'ComfyUI en cola';
+            }
+        }
+    }
+
+    return 'ComfyUI finalizando';
+}
+
+function format_seconds_short(float $seconds): string
+{
+    $seconds = max(0, (int) round($seconds));
+    $minutes = intdiv($seconds, 60);
+    $remaining = $seconds % 60;
+
+    if ($minutes > 0) {
+        return $minutes . 'm ' . str_pad((string) $remaining, 2, '0', STR_PAD_LEFT) . 's';
+    }
+
+    return $remaining . 's';
+}
+
+function comfyui_a1111_hires_workflow(array $row): array
+{
+    $width = (int) $row['width'];
+    $height = (int) $row['height'];
+    $hiresWidth = max(64, $width * 2);
+    $hiresHeight = max(64, $height * 2);
+    $seed = random_int(0, 0xffffffffffff);
+    $model = selected_model('comfyui');
+
+    return [
+        '1' => [
+            'class_type' => 'CheckpointLoaderSimple',
+            'inputs' => [
+                'ckpt_name' => $model,
+            ],
+        ],
+        '2' => [
+            'class_type' => 'CLIPTextEncode',
+            'inputs' => [
+                'clip' => ['1', 1],
+                'text' => (string) $row['prompt'],
+            ],
+        ],
+        '3' => [
+            'class_type' => 'CLIPTextEncode',
+            'inputs' => [
+                'clip' => ['1', 1],
+                'text' => (string) ($row['negative_prompt'] ?? ''),
+            ],
+        ],
+        '4' => [
+            'class_type' => 'EmptyLatentImage',
+            'inputs' => [
+                'width' => $width,
+                'height' => $height,
+                'batch_size' => 1,
+            ],
+        ],
+        '5' => [
+            'class_type' => 'KSampler',
+            'inputs' => [
+                'model' => ['1', 0],
+                'seed' => $seed,
+                'steps' => GENERATION_PRESET['steps'],
+                'cfg' => GENERATION_PRESET['cfg_scale'],
+                'sampler_name' => 'dpmpp_2m',
+                'scheduler' => 'karras',
+                'positive' => ['2', 0],
+                'negative' => ['3', 0],
+                'latent_image' => ['4', 0],
+                'denoise' => 1,
+            ],
+        ],
+        '6' => [
+            'class_type' => 'VAEDecodeTiled',
+            'inputs' => [
+                'samples' => ['5', 0],
+                'vae' => ['1', 2],
+                'tile_size' => 512,
+                'overlap' => 64,
+                'temporal_size' => 64,
+                'temporal_overlap' => 8,
+            ],
+        ],
+        '7' => [
+            'class_type' => 'UpscaleModelLoader',
+            'inputs' => [
+                'model_name' => COMFYUI_UPSCALER_MODEL,
+            ],
+        ],
+        '8' => [
+            'class_type' => 'ImageUpscaleWithModel',
+            'inputs' => [
+                'upscale_model' => ['7', 0],
+                'image' => ['6', 0],
+            ],
+        ],
+        '9' => [
+            'class_type' => 'ImageScale',
+            'inputs' => [
+                'image' => ['8', 0],
+                'upscale_method' => 'lanczos',
+                'width' => $hiresWidth,
+                'height' => $hiresHeight,
+                'crop' => 'disabled',
+            ],
+        ],
+        '10' => [
+            'class_type' => 'VAEEncodeTiled',
+            'inputs' => [
+                'pixels' => ['9', 0],
+                'vae' => ['1', 2],
+                'tile_size' => 512,
+                'overlap' => 64,
+                'temporal_size' => 64,
+                'temporal_overlap' => 8,
+            ],
+        ],
+        '11' => [
+            'class_type' => 'KSampler',
+            'inputs' => [
+                'model' => ['1', 0],
+                'seed' => $seed,
+                'steps' => GENERATION_PRESET['hr_second_pass_steps'],
+                'cfg' => GENERATION_PRESET['cfg_scale'],
+                'sampler_name' => 'dpmpp_2m',
+                'scheduler' => 'karras',
+                'positive' => ['2', 0],
+                'negative' => ['3', 0],
+                'latent_image' => ['10', 0],
+                'denoise' => GENERATION_PRESET['denoising_strength'],
+            ],
+        ],
+        '12' => [
+            'class_type' => 'VAEDecodeTiled',
+            'inputs' => [
+                'samples' => ['11', 0],
+                'vae' => ['1', 2],
+                'tile_size' => 512,
+                'overlap' => 64,
+                'temporal_size' => 64,
+                'temporal_overlap' => 8,
+            ],
+        ],
+        '13' => [
+            'class_type' => 'SaveImage',
+            'inputs' => [
+                'images' => ['12', 0],
+                'filename_prefix' => 'row-' . (int) $row['index'],
+            ],
+        ],
+    ];
+}
+
+function comfyui_generation_metadata(array $row, array $workflow): array
+{
+    $firstPass = is_array($workflow['5']['inputs'] ?? null) ? $workflow['5']['inputs'] : [];
+    $hiresPass = is_array($workflow['11']['inputs'] ?? null) ? $workflow['11']['inputs'] : [];
+
+    return [
+        'batch_sd_generator' => [
+            'generator' => 'ComfyUI',
+            'row_index' => (int) $row['index'],
+            'model' => selected_model('comfyui'),
+            'prompt' => (string) $row['prompt'],
+            'negative_prompt' => (string) ($row['negative_prompt'] ?? ''),
+            'width' => (int) $row['width'],
+            'height' => (int) $row['height'],
+            'output_width' => (int) $row['width'] * 2,
+            'output_height' => (int) $row['height'] * 2,
+            'seed' => (int) ($firstPass['seed'] ?? 0),
+            'steps' => (int) ($firstPass['steps'] ?? GENERATION_PRESET['steps']),
+            'sampler_name' => (string) ($firstPass['sampler_name'] ?? 'dpmpp_2m'),
+            'scheduler' => (string) ($firstPass['scheduler'] ?? 'karras'),
+            'cfg_scale' => (float) ($firstPass['cfg'] ?? GENERATION_PRESET['cfg_scale']),
+            'hires' => [
+                'scale' => GENERATION_PRESET['hr_scale'],
+                'upscaler' => COMFYUI_UPSCALER_MODEL,
+                'steps' => (int) ($hiresPass['steps'] ?? GENERATION_PRESET['hr_second_pass_steps']),
+                'denoising_strength' => (float) ($hiresPass['denoise'] ?? GENERATION_PRESET['denoising_strength']),
+                'vae_encode' => 'VAEEncodeTiled',
+                'vae_decode' => 'VAEDecodeTiled',
+            ],
+            'created_at' => date(DATE_ATOM),
+        ],
+        'workflow' => $workflow,
     ];
 }

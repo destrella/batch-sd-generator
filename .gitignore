@@ -7,3 +7,4 @@ data/*.sqlite-shm
 data/*.sqlite-wal
 data/*.before-*.sqlite
 data/generation-state.json
+data/app-settings.json

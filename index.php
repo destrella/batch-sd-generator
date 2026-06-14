@@ -113,7 +113,7 @@ db();
                     </div>
                     <div>
                         <span>Modelo</span>
-                        <strong id="webui-model">cyberrealistic_v100Redux</strong>
+                        <select id="webui-model" aria-label="Modelo"></select>
                     </div>
                     <div>
                         <span>Salida</span>
@@ -124,6 +124,7 @@ db();
                         <strong id="generation-preset"></strong>
                     </div>
                 </div>
+                <p class="status-note" id="webui-status-note"></p>
 
                 <div class="actions">
                     <button class="primary-button" type="button" id="start-webui">Iniciar Automatic1111</button>
@@ -207,6 +208,14 @@ db();
 
             <div class="settings-layout">
                 <form class="snippet-form" id="snippet-form">
+                    <label class="field">
+                        <span>Generador</span>
+                        <select id="generator-select" required>
+                            <option value="a1111">A1111</option>
+                            <option value="comfyui">ComfyUI</option>
+                        </select>
+                    </label>
+
                     <input type="hidden" id="snippet-id">
                     <label class="field">
                         <span>Tipo</span>
@@ -297,11 +306,11 @@ db();
 
             <div class="form-row">
                 <label class="field">
-                    <span>Relación de aspecto</span>
-                    <select id="edit-aspect-ratio" required>
-                        <option value="3:4">3:4 · alto 800px</option>
-                        <option value="4:3">4:3 · ancho 800px</option>
-                    </select>
+                        <span>Relación de aspecto</span>
+                        <select id="edit-aspect-ratio" required>
+                            <option value="3:4">3:4 · alto 800px</option>
+                            <option value="4:3">4:3 · ancho 800px</option>
+                        </select>
                 </label>
                 <label class="check-field edit-check">
                     <input type="checkbox" id="edit-status">
