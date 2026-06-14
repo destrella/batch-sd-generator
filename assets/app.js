@@ -2,6 +2,7 @@ const appState = {
     snippets: [],
     prompts: [],
     selectedIds: new Set(),
+    promptSearch: '',
     webui: null,
     preset: null,
     busy: false,
@@ -145,7 +146,7 @@ function bindTableActions() {
     });
 
     qs('#select-pending').addEventListener('click', () => {
-        appState.prompts
+        filteredPromptRows()
             .filter((row) => Number(row.status) === 0)
             .forEach((row) => appState.selectedIds.add(Number(row.index)));
         renderPromptTable();
@@ -163,6 +164,7 @@ function bindTableActions() {
     qs('#mark-generated').addEventListener('click', () => setSelectedStatus(true));
     qs('#import-prompts-jsonl').addEventListener('click', () => qs('#import-prompts-jsonl-file').click());
     qs('#import-prompts-jsonl-file').addEventListener('change', importPromptsJsonl);
+    qs('#prompt-search').addEventListener('input', updatePromptSearch);
     qs('#include-all').addEventListener('change', updateGenerateButtonText);
     qs('#generate-selected').addEventListener('click', startGeneration);
 }
@@ -181,6 +183,7 @@ function renderAll() {
     renderWebuiStatus();
     updatePromptPreview();
     updateGenerateButtonText();
+    updatePromptSearchCount();
     qs('#prompt-count').textContent = `${appState.prompts.length} fila${appState.prompts.length === 1 ? '' : 's'}`;
 }
 
@@ -395,8 +398,22 @@ function resetSnippetForm() {
 
 function renderPromptTable() {
     const body = qs('#prompt-table-body');
+    const rows = filteredPromptRows();
 
-    body.innerHTML = appState.prompts.map((row) => {
+    updatePromptSearchCount(rows.length);
+
+    if (rows.length === 0) {
+        body.innerHTML = `
+            <tr>
+                <td colspan="14">
+                    <div class="empty-table">Sin resultados para la búsqueda actual.</div>
+                </td>
+            </tr>
+        `;
+        return;
+    }
+
+    body.innerHTML = rows.map((row) => {
         const id = Number(row.index);
         const selected = appState.selectedIds.has(id);
         const done = Number(row.status) === 1;
@@ -420,6 +437,34 @@ function renderPromptTable() {
             </tr>
         `;
     }).join('');
+}
+
+function filteredPromptRows() {
+    const query = appState.promptSearch.trim().toLowerCase();
+
+    if (query === '') {
+        return appState.prompts;
+    }
+
+    return appState.prompts.filter((row) => String(row.prompt || '').toLowerCase().includes(query));
+}
+
+function updatePromptSearch(event) {
+    appState.promptSearch = event.currentTarget.value;
+    renderPromptTable();
+}
+
+function updatePromptSearchCount(visibleCount = filteredPromptRows().length) {
+    const counter = qs('#prompt-search-count');
+
+    if (!counter) {
+        return;
+    }
+
+    const total = appState.prompts.length;
+    counter.textContent = appState.promptSearch.trim()
+        ? `${visibleCount} / ${total} filas`
+        : `${total} fila${total === 1 ? '' : 's'}`;
 }
 
 function rowAspectRatio(row) {

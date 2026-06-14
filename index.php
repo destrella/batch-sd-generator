@@ -150,6 +150,14 @@ db();
                 <div class="progress-log" id="progress-log"></div>
             </div>
 
+            <div class="table-filter">
+                <label class="field search-field">
+                    <span>Buscar prompt</span>
+                    <input id="prompt-search" type="text" placeholder="Buscar en prompt">
+                </label>
+                <span class="counter" id="prompt-search-count">0 filas</span>
+            </div>
+
             <div class="table-toolbar">
                 <div class="actions">
                     <button class="primary-button" type="button" id="generate-selected">Generar pendientes</button>

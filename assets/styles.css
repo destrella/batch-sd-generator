@@ -405,6 +405,19 @@ button:disabled {
     margin-bottom: 12px;
 }
 
+.table-filter {
+    display: flex;
+    align-items: end;
+    gap: 12px;
+    margin-bottom: 12px;
+}
+
+.search-field {
+    flex: 1 1 420px;
+    max-width: 760px;
+}
+
+#view-generate .table-filter,
 #view-generate .table-toolbar,
 #view-generate .table-wrap {
     width: min(2600px, calc(100vw - (var(--shell-x-padding) * 2)));
@@ -468,6 +481,13 @@ button:disabled {
 .ref-cell {
     max-width: 150px;
     font-weight: 700;
+}
+
+.empty-table {
+    padding: 24px;
+    color: var(--muted);
+    font-weight: 700;
+    text-align: center;
 }
 
 textarea[readonly] {
@@ -630,6 +650,7 @@ textarea[readonly] {
 
 @media (max-width: 760px) {
     .app-header,
+    .table-filter,
     .table-toolbar,
     .section-head {
         align-items: stretch;
