@@ -11,6 +11,7 @@
     --coral: #b94f36;
     --amber: #d49421;
     --shadow: 0 14px 40px rgba(24, 33, 30, 0.08);
+    --shell-x-padding: clamp(14px, 3vw, 32px);
 }
 
 * {
@@ -98,7 +99,7 @@ button {
 .app-shell {
     width: min(1500px, 100%);
     margin: 0 auto;
-    padding: 24px clamp(14px, 3vw, 32px) 48px;
+    padding: 24px var(--shell-x-padding) 48px;
 }
 
 .view {
@@ -398,6 +399,13 @@ button:disabled {
     justify-content: space-between;
     gap: 12px;
     margin-bottom: 12px;
+}
+
+#view-generate .table-toolbar,
+#view-generate .table-wrap {
+    width: min(2600px, calc(100vw - (var(--shell-x-padding) * 2)));
+    margin-left: 50%;
+    transform: translateX(-50%);
 }
 
 .table-wrap {
