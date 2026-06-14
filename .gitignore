@@ -1,0 +1,8 @@
+.DS_Store
+data/*.log
+data/*.pid
+data/*.tmp
+data/*.sqlite-shm
+data/*.sqlite-wal
+data/*.before-*.sqlite
+data/generation-state.json
