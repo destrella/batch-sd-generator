@@ -1429,6 +1429,13 @@ function format_seconds_short(float $seconds): string
     return $remaining . 's';
 }
 
+function comfyui_filename_prefix(array $row): string
+{
+    $timestamp = (new DateTimeImmutable('now', new DateTimeZone('America/Merida')))->format('Y-m-d\TH-i-sO');
+
+    return $timestamp . '-row-' . (int) $row['index'];
+}
+
 function comfyui_a1111_hires_workflow(array $row, ?array $descriptor = null): array
 {
     $width = (int) $row['width'];
@@ -1558,7 +1565,7 @@ function comfyui_a1111_hires_workflow(array $row, ?array $descriptor = null): ar
             'class_type' => 'SaveImage',
             'inputs' => [
                 'images' => ['12', 0],
-                'filename_prefix' => 'row-' . (int) $row['index'],
+                'filename_prefix' => comfyui_filename_prefix($row),
             ],
         ],
     ];
@@ -1660,7 +1667,7 @@ function comfyui_flux_direct_workflow(array $row, array $descriptor): array
             'class_type' => 'SaveImage',
             'inputs' => [
                 'images' => ['9', 0],
-                'filename_prefix' => 'row-' . (int) $row['index'],
+                'filename_prefix' => comfyui_filename_prefix($row),
             ],
         ],
     ];
