@@ -325,6 +325,12 @@ button:disabled {
     white-space: nowrap;
 }
 
+#generation-preset {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+}
+
 .status-note {
     display: none;
     margin: -4px 0 0;
@@ -346,6 +352,29 @@ button:disabled {
     min-height: 34px;
     padding: 0 9px;
     font-size: 13px;
+}
+
+.steps-control {
+    display: grid;
+    grid-template-columns: minmax(120px, 1fr) minmax(74px, auto);
+    align-items: center;
+    gap: 10px;
+}
+
+.steps-control input[type="range"] {
+    width: 100%;
+    min-width: 0;
+    accent-color: var(--teal);
+}
+
+.steps-control output {
+    min-width: 74px;
+    color: var(--ink);
+    font-size: 18px;
+    font-weight: 800;
+    line-height: 1;
+    text-align: right;
+    white-space: nowrap;
 }
 
 #generator-select {

@@ -89,6 +89,7 @@ async function loadState() {
         appState.dimensions = data.dimension_options || [];
         pruneSelection();
         renderAll();
+        resumeGenerationState(data.generation_state || null);
     } catch (error) {
         showToast(error.message);
     }
@@ -183,6 +184,8 @@ function bindWebuiActions() {
     qs('#stop-webui').addEventListener('click', stopWebui);
     qs('#refresh-webui').addEventListener('click', refreshWebuiStatus);
     qs('#webui-model').addEventListener('change', updateModelSetting);
+    qs('#generation-steps').addEventListener('input', updateStepsDisplay);
+    qs('#generation-steps').addEventListener('change', updateStepsSetting);
 }
 
 function renderAll() {
@@ -235,8 +238,8 @@ function renderGeneratorSettings() {
 
 function renderDimensionSelects() {
     const dimensions = appState.dimensions.length ? appState.dimensions : [
-        { value: '3:4', label: 'Legacy vertical · 600×800', width: 600, height: 800 },
-        { value: '4:3', label: 'Legacy horizontal · 800×600', width: 800, height: 600 },
+        { value: 'vertical', label: 'Vertical', width: 600, height: 800 },
+        { value: 'horizontal', label: 'Horizontal', width: 800, height: 600 },
     ];
 
     ['#aspect-ratio', '#edit-aspect-ratio'].forEach((selector) => {
@@ -250,7 +253,7 @@ function renderDimensionSelects() {
         if (current && dimensions.some((dimension) => dimension.value === current)) {
             select.value = current;
         } else {
-            select.value = dimensions[0]?.value || '3:4';
+            select.value = dimensions[0]?.value || 'vertical';
         }
     });
 }
@@ -453,6 +456,29 @@ function updateModelSetting(event) {
     );
 }
 
+function updateStepsDisplay(event) {
+    renderStepsValue(Number(event.currentTarget.value));
+}
+
+function updateStepsSetting(event) {
+    const value = clampedSteps(Number(event.currentTarget.value));
+    event.currentTarget.value = String(value);
+    renderStepsValue(value);
+    saveSettings({ steps: value }, `Pasos: ${value}`);
+}
+
+function clampedSteps(value) {
+    const min = Number(appState.preset?.steps_min || 6);
+    const max = Number(appState.preset?.steps_max || 50);
+
+    return Math.max(min, Math.min(max, Math.round(Number(value) || appState.preset?.steps || 40)));
+}
+
+function renderStepsValue(value) {
+    const steps = clampedSteps(value);
+    qs('#generation-steps-value').textContent = `${steps} pasos`;
+}
+
 function editSnippet(id) {
     const snippet = appState.snippets.find((item) => Number(item.id) === id);
 
@@ -521,7 +547,7 @@ function renderPromptTable() {
                 <td><input type="checkbox" data-row-check value="${id}" ${selected ? 'checked' : ''} aria-label="Seleccionar ${id}"></td>
                 <td><strong>${id}</strong></td>
                 <td><span class="mini-pill ${done ? 'is-done' : ''}">${done ? 'Generada' : 'Pendiente'}</span></td>
-                <td>${Number(row.width)}×${Number(row.height)}</td>
+                <td>${orientationLabelForRow(row)}</td>
                 <td><div class="cell-text ref-cell">${escapeHtml(row.initial_text_name)}</div></td>
                 <td><div class="cell-text ref-cell">${escapeHtml(row.final_text_name)}</div></td>
                 <td><div class="cell-text ref-cell">${escapeHtml(row.negative_text_name)}</div></td>
@@ -568,11 +594,12 @@ function updatePromptSearchCount(visibleCount = filteredPromptRows().length) {
 function dimensionValueForRow(row) {
     const width = Number(row.width);
     const height = Number(row.height);
-    const match = appState.dimensions.find((dimension) => (
-        Number(dimension.width) === width && Number(dimension.height) === height
-    ));
 
-    return match?.value || (width > height ? '4:3' : '3:4');
+    return width > height ? 'horizontal' : 'vertical';
+}
+
+function orientationLabelForRow(row) {
+    return dimensionValueForRow(row) === 'horizontal' ? 'Horizontal' : 'Vertical';
 }
 
 function openPromptEditor(id) {
@@ -786,8 +813,23 @@ function renderWebuiStatus() {
     renderWebuiStatusNote(webui, running, generatorLabel);
 
     if (appState.preset) {
-        qs('#generation-preset').textContent = `${generatorLabel} · ${appState.preset.steps} steps · ${appState.preset.sampler} · ${appState.preset.schedule_type}`;
+        qs('#generation-preset').textContent = appState.preset.description
+            || `${generatorLabel} · ${appState.preset.sampler} · ${appState.preset.schedule_type}`;
+        renderStepsControl(appState.preset);
     }
+}
+
+function renderStepsControl(preset) {
+    const input = qs('#generation-steps');
+    const min = Number(preset.steps_min || 6);
+    const max = Number(preset.steps_max || 50);
+    const steps = Math.max(min, Math.min(max, Number(preset.steps || 40)));
+
+    input.min = String(min);
+    input.max = String(max);
+    input.value = String(steps);
+    input.disabled = appState.busy;
+    renderStepsValue(steps);
 }
 
 function renderWebuiStatusNote(webui, running, generatorLabel) {
@@ -980,7 +1022,7 @@ async function startGeneration() {
 }
 
 function setGenerationButtons(disabled) {
-    ['#generate-selected', '#start-webui', '#delete-selected', '#mark-pending', '#mark-generated', '#import-prompts-jsonl', '#webui-model', '#generator-select'].forEach((selector) => {
+    ['#generate-selected', '#start-webui', '#delete-selected', '#mark-pending', '#mark-generated', '#import-prompts-jsonl', '#webui-model', '#generator-select', '#generation-steps'].forEach((selector) => {
         qs(selector).disabled = disabled;
     });
     renderWebuiStatus();
@@ -1042,7 +1084,8 @@ function handleGenerationEvent(event) {
         qs('#progress-fill').style.width = `${percent}%`;
         qs('#progress-summary').textContent = `${event.current} / ${event.total}`;
         qs('#progress-phase').textContent = event.phase || 'Generación inicial';
-        qs('#progress-step').textContent = `Paso ${event.step || 0} / ${event.steps || 0}`;
+        qs('#progress-step').textContent = event.progress_label
+            || (event.steps ? `Paso ${event.step || 0} / ${event.steps}` : (event.textinfo || 'Procesando'));
         return;
     }
 
@@ -1073,6 +1116,20 @@ function handleGenerationEvent(event) {
         }
 
         stopGenerationStatusPolling();
+    }
+}
+
+function resumeGenerationState(state) {
+    if (!state || state.type === 'idle') {
+        return;
+    }
+
+    handleGenerationEvent(state);
+
+    if (state.active) {
+        appState.busy = true;
+        setGenerationButtons(true);
+        startGenerationStatusPolling();
     }
 }
 
@@ -1135,6 +1192,8 @@ function startGenerationStatusPolling() {
                 appState.generationPollTimer = window.setTimeout(poll, 1800);
             } else {
                 appState.generationPollTimer = null;
+                appState.busy = false;
+                setGenerationButtons(false);
                 await reloadPrompts();
                 await refreshWebuiStatus({ silent: true });
             }

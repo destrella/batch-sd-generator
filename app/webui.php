@@ -67,6 +67,66 @@ function comfyui_request(string $method, string $path, ?array $payload = null, f
     return http_json_request(COMFYUI_API_BASE, $method, $path, $payload, $timeout);
 }
 
+function disabled_safety_checker_environment(): string
+{
+    $assignments = [];
+
+    foreach (SAFETY_CHECKER_DISABLED_ENV as $key => $value) {
+        if (!preg_match('/^[A-Z0-9_]+$/', (string) $key)) {
+            continue;
+        }
+
+        $assignments[] = $key . '=' . escapeshellarg((string) $value);
+    }
+
+    return implode(' ', $assignments);
+}
+
+function safety_checker_disabled_options(array $availableOptions): array
+{
+    $overrides = [];
+
+    foreach (SAFETY_CHECKER_DISABLED_OPTIONS as $key => $value) {
+        if (array_key_exists($key, $availableOptions)) {
+            $overrides[$key] = $value;
+        }
+    }
+
+    return $overrides;
+}
+
+function automatic1111_safety_checker_overrides(): array
+{
+    static $cached = null;
+
+    if (is_array($cached)) {
+        return $cached;
+    }
+
+    $options = webui_request('GET', '/sdapi/v1/options', null, 3.0);
+
+    if (!$options['ok'] || !is_array($options['data'])) {
+        $cached = [];
+
+        return $cached;
+    }
+
+    $cached = safety_checker_disabled_options($options['data']);
+
+    return $cached;
+}
+
+function automatic1111_apply_safety_checker_overrides(): void
+{
+    $overrides = automatic1111_safety_checker_overrides();
+
+    if ($overrides === []) {
+        return;
+    }
+
+    webui_request('POST', '/sdapi/v1/options', $overrides, 5.0);
+}
+
 function webui_status(): array
 {
     return generator_status(selected_generator());
@@ -174,7 +234,7 @@ function webui_model_available(array $models, string $targetModel): bool
     return false;
 }
 
-function model_options_from_files(string $directory, bool $stripExtension): array
+function model_options_from_files(string $directory, bool $stripExtension, string $valuePrefix = '', string $labelPrefix = ''): array
 {
     if (!is_dir($directory)) {
         return [];
@@ -201,8 +261,8 @@ function model_options_from_files(string $directory, bool $stripExtension): arra
         $relative = str_replace(DIRECTORY_SEPARATOR, '/', $relative);
         $value = $stripExtension ? preg_replace('/\.[^.]+$/', '', $relative) : $relative;
         $files[] = [
-            'value' => (string) $value,
-            'label' => (string) $value,
+            'value' => $valuePrefix . (string) $value,
+            'label' => $labelPrefix . (string) $value,
         ];
     }
 
@@ -261,9 +321,45 @@ function automatic1111_available_models(?array $apiModels = null): array
 
 function comfyui_available_models(): array
 {
-    $models = model_options_from_files(COMFYUI_DIR . '/models/checkpoints', false);
+    $descriptor = comfyui_model_descriptor(selected_model('comfyui'));
+    $models = array_merge(
+        model_options_from_files(COMFYUI_DIR . '/models/checkpoints', false, '', 'Checkpoint · '),
+        model_options_from_files(COMFYUI_DIR . '/models/diffusion_models', false, 'diffusion:', 'Flux · ')
+    );
 
-    return ensure_model_option($models, selected_model('comfyui'));
+    return ensure_model_option($models, $descriptor['value']);
+}
+
+function comfyui_model_descriptor(?string $selectedModel = null): array
+{
+    $value = trim((string) ($selectedModel ?? selected_model('comfyui')));
+
+    if (str_starts_with($value, 'diffusion:')) {
+        $name = substr($value, strlen('diffusion:'));
+
+        return [
+            'type' => 'diffusion',
+            'value' => $value,
+            'name' => $name,
+            'label' => 'Flux · ' . $name,
+        ];
+    }
+
+    if (is_file(COMFYUI_DIR . '/models/diffusion_models/' . $value)) {
+        return [
+            'type' => 'diffusion',
+            'value' => 'diffusion:' . $value,
+            'name' => $value,
+            'label' => 'Flux · ' . $value,
+        ];
+    }
+
+    return [
+        'type' => 'checkpoint',
+        'value' => $value,
+        'name' => $value,
+        'label' => 'Checkpoint · ' . $value,
+    ];
 }
 
 function automatic1111_start(): array
@@ -281,8 +377,9 @@ function automatic1111_start(): array
     ensure_data_directory();
 
     $command = sprintf(
-        'cd %s && (HOME=%s nohup ./webui.sh --api --port %d >> %s 2>&1 < /dev/null & echo $!)',
+        'cd %s && (%s HOME=%s nohup ./webui.sh --api --port %d >> %s 2>&1 < /dev/null & echo $!)',
         escapeshellarg(WEBUI_DIR),
+        disabled_safety_checker_environment(),
         escapeshellarg('/Users/destrella'),
         WEBUI_PORT,
         escapeshellarg(WEBUI_LOG)
@@ -397,11 +494,12 @@ function webui_kill_processes(array $pids, string $signal): void
 function webui_txt2img_payload(array $row, ?string $model = null): array
 {
     $model = $model === null ? selected_model('a1111') : $model;
+    $row = row_with_generation_dimensions($row, 'a1111', $model);
 
     return [
         'prompt' => (string) $row['prompt'],
         'negative_prompt' => (string) ($row['negative_prompt'] ?? ''),
-        'steps' => GENERATION_PRESET['steps'],
+        'steps' => selected_generation_steps(),
         'sampler_name' => GENERATION_PRESET['sampler_name'],
         'scheduler' => GENERATION_PRESET['scheduler'],
         'cfg_scale' => GENERATION_PRESET['cfg_scale'],
@@ -410,7 +508,7 @@ function webui_txt2img_payload(array $row, ?string $model = null): array
         'batch_size' => 1,
         'n_iter' => 1,
         'seed' => -1,
-        'enable_hr' => true,
+        'enable_hr' => hires_fix_enabled('a1111', $model),
         'denoising_strength' => GENERATION_PRESET['denoising_strength'],
         'hr_scale' => GENERATION_PRESET['hr_scale'],
         'hr_upscaler' => GENERATION_PRESET['hr_upscaler'],
@@ -420,9 +518,37 @@ function webui_txt2img_payload(array $row, ?string $model = null): array
         'override_settings' => [
             'sd_model_checkpoint' => $model,
             'enable_pnginfo' => true,
+            ...automatic1111_safety_checker_overrides(),
         ],
         'override_settings_restore_afterwards' => false,
     ];
+}
+
+function row_with_generation_dimensions(array $row, string $generator, ?string $model = null): array
+{
+    $orientation = orientation_for_size((int) ($row['width'] ?? 0), (int) ($row['height'] ?? 0));
+    $model = $model ?? selected_model($generator);
+    [$width, $height] = recommended_model_dimensions($model, $orientation);
+
+    return [
+        ...$row,
+        'stored_width' => (int) ($row['width'] ?? 0),
+        'stored_height' => (int) ($row['height'] ?? 0),
+        'orientation' => $orientation,
+        'width' => $width,
+        'height' => $height,
+    ];
+}
+
+function hires_fix_enabled(string $generator, string $model): bool
+{
+    if (require_generator($generator) === 'a1111') {
+        return true;
+    }
+
+    $descriptor = comfyui_model_descriptor($model);
+
+    return $descriptor['type'] === 'checkpoint';
 }
 
 function generation_state_file(): string
@@ -448,7 +574,19 @@ function generation_state_read(): array
 
     $state = json_decode((string) file_get_contents(generation_state_file()), true);
 
-    return is_array($state) ? $state : ['active' => false, 'type' => 'idle'];
+    if (!is_array($state)) {
+        return ['active' => false, 'type' => 'idle'];
+    }
+
+    $isComfyUi = ($state['generator'] ?? '') === 'comfyui'
+        || str_contains((string) ($state['phase'] ?? ''), 'ComfyUI')
+        || str_contains((string) ($state['textinfo'] ?? ''), 'ComfyUI');
+
+    if (($state['active'] ?? false) && $isComfyUi) {
+        return comfyui_live_generation_state($state);
+    }
+
+    return $state;
 }
 
 function stream_generate_selection(array $ids, bool $includeAll): void
@@ -589,6 +727,8 @@ function generator_generate_one(string $generator, array $row, int $current, int
 
 function automatic1111_generate_one(array $row, int $current, int $total, callable $emit): array
 {
+    automatic1111_apply_safety_checker_overrides();
+
     $payload = webui_txt2img_payload($row);
     $ch = curl_init(webui_url('/sdapi/v1/txt2img'));
     $json = json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
@@ -682,7 +822,8 @@ function webui_progress_event(int $current, int $total): array
 function comfyui_status(): array
 {
     $status = comfyui_request('GET', '/system_stats', null, 3.0);
-    $selectedModel = selected_model('comfyui');
+    $descriptor = comfyui_model_descriptor(selected_model('comfyui'));
+    $selectedModel = $descriptor['value'];
 
     if (!$status['ok']) {
         return [
@@ -724,6 +865,13 @@ function comfyui_status(): array
 
 function comfyui_model_available(string $selectedModel): bool
 {
+    $descriptor = comfyui_model_descriptor($selectedModel);
+    $directory = $descriptor['type'] === 'diffusion' ? 'diffusion_models' : 'checkpoints';
+
+    if (is_file(COMFYUI_DIR . '/models/' . $directory . '/' . $descriptor['name'])) {
+        return true;
+    }
+
     foreach (comfyui_available_models() as $model) {
         if ((string) ($model['value'] ?? '') === $selectedModel) {
             return true;
@@ -760,8 +908,9 @@ function comfyui_start(): array
     ensure_data_directory();
 
     $command = sprintf(
-        'cd %s && (HOME=%s nohup %s main.py --base-directory %s --front-end-root %s --output-directory %s --listen 127.0.0.1 --port %d --disable-auto-launch >> %s 2>&1 < /dev/null & echo $!)',
+        'cd %s && (%s HOME=%s nohup %s main.py --base-directory %s --front-end-root %s --output-directory %s --listen 127.0.0.1 --port %d --disable-auto-launch >> %s 2>&1 < /dev/null & echo $!)',
         escapeshellarg(COMFYUI_RUNTIME_DIR),
+        disabled_safety_checker_environment(),
         escapeshellarg('/Users/destrella'),
         escapeshellarg(COMFYUI_PYTHON),
         escapeshellarg(COMFYUI_DIR),
@@ -864,7 +1013,8 @@ function comfyui_find_process_ids(): array
 
 function comfyui_generate_one(array $row, int $current, int $total, callable $emit): array
 {
-    $workflow = comfyui_a1111_hires_workflow($row);
+    $row = row_with_generation_dimensions($row, 'comfyui');
+    $workflow = comfyui_workflow_for_row($row);
     $metadata = comfyui_generation_metadata($row, $workflow);
     $response = comfyui_request('POST', '/prompt', [
         'prompt' => $workflow,
@@ -919,24 +1069,309 @@ function comfyui_generate_one(array $row, int $current, int $total, callable $em
         if ($now - $lastEmit >= 1.2) {
             $lastEmit = $now;
             $elapsed = max(0.0, $now - $startedAt);
-            $phase = comfyui_prompt_phase($promptId);
+            $activity = comfyui_prompt_activity($promptId);
+            $progress = comfyui_progress_payload($row, $workflow, $elapsed, $current, $total);
+
+            if (!$activity['active'] && $elapsed > 15.0) {
+                return ['ok' => false, 'message' => 'ComfyUI dejo de reportar el workflow antes de guardar una imagen.'];
+            }
 
             $emit([
                 'type' => 'progress',
                 'current' => $current,
                 'total' => $total,
-                'overall_progress' => ($current - 1) / max(1, $total),
-                'row_progress' => 0,
-                'progress_available' => false,
-                'phase' => $phase,
-                'step' => 0,
-                'steps' => 0,
+                ...$progress,
+                'phase' => $activity['phase'],
+                'prompt_id' => $promptId,
                 'textinfo' => 'ComfyUI ejecutando workflow (' . format_seconds_short($elapsed) . ')',
             ]);
         }
 
         usleep(350000);
     }
+}
+
+function comfyui_live_generation_state(array $state): array
+{
+    $queue = comfyui_request('GET', '/queue', null, 3.0);
+
+    if (!$queue['ok'] || !is_array($queue['data'])) {
+        return $state;
+    }
+
+    $match = comfyui_find_queue_item($queue['data'], (string) ($state['prompt_id'] ?? ''));
+
+    if ($match === null) {
+        return $state;
+    }
+
+    $workflow = is_array($match['item'][2] ?? null) ? $match['item'][2] : [];
+    $extraData = is_array($match['item'][3] ?? null) ? $match['item'][3] : [];
+    $metadata = is_array($extraData['extra_pnginfo']['batch_sd_generator'] ?? null)
+        ? $extraData['extra_pnginfo']['batch_sd_generator']
+        : [];
+    $dimensions = comfyui_workflow_dimensions($workflow);
+    $row = [
+        'width' => (int) ($metadata['width'] ?? $dimensions['width'] ?? 0),
+        'height' => (int) ($metadata['height'] ?? $dimensions['height'] ?? 0),
+    ];
+    $elapsed = (float) ($state['current_row_elapsed_seconds'] ?? $state['elapsed_seconds'] ?? 0);
+    $current = (int) ($state['current'] ?? 1);
+    $total = max(1, (int) ($state['total'] ?? 1));
+    $progress = comfyui_progress_payload($row, $workflow, $elapsed, $current, $total);
+    $phase = $match['queue'] === 'queue_pending' ? 'ComfyUI en cola' : 'ComfyUI ejecutando workflow';
+    $estimatedTotal = (float) ($progress['estimated_total_seconds'] ?? 0);
+    $eta = $estimatedTotal > 0
+        ? max(0.0, $estimatedTotal - $elapsed) + max(0, $total - $current) * $estimatedTotal
+        : null;
+
+    return [
+        ...$state,
+        ...$progress,
+        'phase' => $phase,
+        'prompt_id' => (string) ($match['item'][1] ?? ($state['prompt_id'] ?? '')),
+        'eta_seconds' => $eta === null ? ($state['eta_seconds'] ?? null) : round($eta, 3),
+        'active' => true,
+    ];
+}
+
+function comfyui_find_queue_item(array $queue, string $promptId): ?array
+{
+    foreach (['queue_running', 'queue_pending'] as $key) {
+        $items = is_array($queue[$key] ?? null) ? $queue[$key] : [];
+
+        foreach ($items as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+
+            if ($promptId === '' || (string) ($item[1] ?? '') === $promptId) {
+                return [
+                    'queue' => $key,
+                    'item' => $item,
+                ];
+            }
+        }
+    }
+
+    return null;
+}
+
+function comfyui_workflow_dimensions(array $workflow): array
+{
+    foreach ($workflow as $node) {
+        if (!is_array($node) || !in_array(($node['class_type'] ?? ''), ['EmptyLatentImage', 'EmptySD3LatentImage'], true)) {
+            continue;
+        }
+
+        $inputs = is_array($node['inputs'] ?? null) ? $node['inputs'] : [];
+
+        return [
+            'width' => (int) ($inputs['width'] ?? 0),
+            'height' => (int) ($inputs['height'] ?? 0),
+        ];
+    }
+
+    return ['width' => 0, 'height' => 0];
+}
+
+function comfyui_progress_payload(array $row, array $workflow, float $elapsed, int $current, int $total): array
+{
+    $progress = comfyui_estimated_progress($row, $workflow, $elapsed, $current, $total);
+    $progress['progress_available'] = false;
+    $progress['step'] = 0;
+    $progress['steps'] = 0;
+    $progress['progress_label'] = 'Progreso estimado · ' . format_percent((float) $progress['row_progress']);
+    $sampler = comfyui_log_sampler_progress($workflow);
+
+    if ($sampler === null) {
+        return $progress;
+    }
+
+    $rowProgress = max((float) $progress['row_progress'], (float) $sampler['row_progress']);
+    $progress['row_progress'] = min(0.98, $rowProgress);
+    $progress['overall_progress'] = max(0.0, min(0.999, (($current - 1) + $progress['row_progress']) / max(1, $total)));
+    $progress['progress_available'] = true;
+    $progress['step'] = $sampler['step'];
+    $progress['steps'] = $sampler['steps'];
+    $progress['progress_label'] = $sampler['label'];
+
+    return $progress;
+}
+
+function comfyui_log_sampler_progress(array $workflow): ?array
+{
+    if (!is_file(COMFYUI_LOG)) {
+        return null;
+    }
+
+    $size = filesize(COMFYUI_LOG);
+
+    if ($size === false || $size <= 0) {
+        return null;
+    }
+
+    $chunk = file_get_contents(COMFYUI_LOG, false, null, max(0, $size - 50000));
+
+    if (!is_string($chunk) || $chunk === '') {
+        return null;
+    }
+
+    if (!preg_match_all('/(\d+)%\|.*?\|\s*(\d+)\/(\d+)\s*\[/u', $chunk, $matches, PREG_SET_ORDER)) {
+        return null;
+    }
+
+    $last = end($matches);
+    $step = (int) ($last[2] ?? 0);
+    $steps = (int) ($last[3] ?? 0);
+
+    if ($step <= 0 || $steps <= 0) {
+        return null;
+    }
+
+    $hiresSamplerNode = comfyui_hires_sampler_node($workflow);
+    $hiresSteps = $hiresSamplerNode === null
+        ? 0
+        : (int) ($workflow[$hiresSamplerNode]['inputs']['steps'] ?? GENERATION_PRESET['hr_second_pass_steps']);
+    $isHires = $hiresSamplerNode !== null && $steps === $hiresSteps;
+    $phase = $isHires ? 'Hires.fix' : 'Generacion inicial';
+    $rowProgress = match (true) {
+        $isHires => 0.2 + min(1.0, $step / max(1, $steps)) * 0.75,
+        $hiresSamplerNode === null => min(1.0, $step / max(1, $steps)) * 0.95,
+        default => min(1.0, $step / max(1, $steps)) * 0.2,
+    };
+
+    return [
+        'step' => $step,
+        'steps' => $steps,
+        'row_progress' => min(0.97, max(0.01, $rowProgress)),
+        'label' => $phase . ' · Paso ' . $step . ' / ' . $steps,
+    ];
+}
+
+function comfyui_prompt_activity(string $promptId): array
+{
+    $queue = comfyui_request('GET', '/queue', null, 3.0);
+
+    if (!$queue['ok'] || !is_array($queue['data'])) {
+        return [
+            'active' => true,
+            'phase' => 'ComfyUI ejecutando workflow',
+        ];
+    }
+
+    foreach (['queue_running', 'queue_pending'] as $key) {
+        $items = is_array($queue['data'][$key] ?? null) ? $queue['data'][$key] : [];
+
+        foreach ($items as $item) {
+            if (!is_array($item) || !isset($item[1])) {
+                continue;
+            }
+
+            if ((string) $item[1] === $promptId) {
+                return [
+                    'active' => true,
+                    'phase' => $key === 'queue_running' ? 'ComfyUI ejecutando workflow' : 'ComfyUI en cola',
+                ];
+            }
+        }
+    }
+
+    return [
+        'active' => false,
+        'phase' => 'ComfyUI finalizando',
+    ];
+}
+
+function comfyui_estimated_progress(array $row, array $workflow, float $elapsed, int $current, int $total): array
+{
+    $expectedSeconds = comfyui_estimated_seconds($row, $workflow);
+    $rowProgress = $expectedSeconds > 0 ? $elapsed / $expectedSeconds : 0.0;
+    $rowProgress = max(0.01, min(0.98, $rowProgress));
+    $overall = (($current - 1) + $rowProgress) / max(1, $total);
+
+    return [
+        'overall_progress' => max(0.0, min(0.999, $overall)),
+        'row_progress' => $rowProgress,
+        'estimated_total_seconds' => round($expectedSeconds, 3),
+    ];
+}
+
+function comfyui_first_sampler_node(array $workflow): string
+{
+    foreach ($workflow as $nodeId => $node) {
+        if (is_array($node) && (string) ($node['class_type'] ?? '') === 'KSampler') {
+            return (string) $nodeId;
+        }
+    }
+
+    return '5';
+}
+
+function comfyui_hires_sampler_node(array $workflow): ?string
+{
+    if ((string) ($workflow['13']['class_type'] ?? '') === 'KSampler') {
+        return '13';
+    }
+
+    if ((string) ($workflow['11']['class_type'] ?? '') === 'KSampler') {
+        return '11';
+    }
+
+    return null;
+}
+
+function comfyui_estimated_seconds(array $row, array $workflow): float
+{
+    $isDiffusionModel = (string) ($workflow['1']['class_type'] ?? '') === 'UNETLoader';
+    $firstSamplerNode = comfyui_first_sampler_node($workflow);
+    $hiresSamplerNode = comfyui_hires_sampler_node($workflow);
+    $width = max(64, (int) ($row['width'] ?? 0));
+    $height = max(64, (int) ($row['height'] ?? 0));
+    $firstPixels = max(1, $width * $height);
+    $hiresPixels = max(1, $width * 2 * $height * 2);
+
+    if ($isDiffusionModel) {
+        $firstSteps = (int) ($workflow[$firstSamplerNode]['inputs']['steps'] ?? selected_generation_steps());
+        $firstSeconds = $firstSteps * max(1.0, $firstPixels / 480000) * 4.2;
+
+        if ($hiresSamplerNode === null) {
+            return $firstSeconds + 60.0;
+        }
+
+        $hiresSteps = (int) ($workflow[$hiresSamplerNode]['inputs']['steps'] ?? GENERATION_PRESET['hr_second_pass_steps']);
+        $hiresSeconds = $hiresSteps * max(1.0, $hiresPixels / 1920000) * 100.0;
+
+        return $firstSeconds + $hiresSeconds + 60.0;
+    }
+
+    $firstSteps = (int) ($workflow['5']['inputs']['steps'] ?? selected_generation_steps());
+    $firstSeconds = $firstSteps * max(1.0, $firstPixels / 480000) * 2.0;
+
+    if ($hiresSamplerNode === null) {
+        return $firstSeconds + 30.0;
+    }
+
+    $hiresSteps = (int) ($workflow[$hiresSamplerNode]['inputs']['steps'] ?? GENERATION_PRESET['hr_second_pass_steps']);
+    $hiresSeconds = $hiresSteps * max(1.0, $hiresPixels / 1920000) * 8.0;
+
+    return $firstSeconds + $hiresSeconds + 30.0;
+}
+
+function format_percent(float $value): string
+{
+    return (string) max(1, min(98, (int) round($value * 100))) . '%';
+}
+
+function comfyui_workflow_for_row(array $row): array
+{
+    $descriptor = comfyui_model_descriptor();
+
+    if ($descriptor['type'] === 'diffusion') {
+        return comfyui_flux_direct_workflow($row, $descriptor);
+    }
+
+    return comfyui_a1111_hires_workflow($row, $descriptor);
 }
 
 function comfyui_status_errors(array $messages): array
@@ -981,31 +1416,6 @@ function comfyui_saved_images(array $entry): array
     return $saved;
 }
 
-function comfyui_prompt_phase(string $promptId): string
-{
-    $queue = comfyui_request('GET', '/queue', null, 3.0);
-
-    if (!$queue['ok'] || !is_array($queue['data'])) {
-        return 'ComfyUI';
-    }
-
-    foreach (['queue_running', 'queue_pending'] as $key) {
-        $items = is_array($queue['data'][$key] ?? null) ? $queue['data'][$key] : [];
-
-        foreach ($items as $item) {
-            if (!is_array($item) || !isset($item[1])) {
-                continue;
-            }
-
-            if ((string) $item[1] === $promptId) {
-                return $key === 'queue_running' ? 'ComfyUI ejecutando workflow' : 'ComfyUI en cola';
-            }
-        }
-    }
-
-    return 'ComfyUI finalizando';
-}
-
 function format_seconds_short(float $seconds): string
 {
     $seconds = max(0, (int) round($seconds));
@@ -1019,14 +1429,15 @@ function format_seconds_short(float $seconds): string
     return $remaining . 's';
 }
 
-function comfyui_a1111_hires_workflow(array $row): array
+function comfyui_a1111_hires_workflow(array $row, ?array $descriptor = null): array
 {
     $width = (int) $row['width'];
     $height = (int) $row['height'];
     $hiresWidth = max(64, $width * 2);
     $hiresHeight = max(64, $height * 2);
     $seed = random_int(0, 0xffffffffffff);
-    $model = selected_model('comfyui');
+    $descriptor = $descriptor ?? comfyui_model_descriptor();
+    $model = $descriptor['name'];
 
     return [
         '1' => [
@@ -1062,7 +1473,7 @@ function comfyui_a1111_hires_workflow(array $row): array
             'inputs' => [
                 'model' => ['1', 0],
                 'seed' => $seed,
-                'steps' => GENERATION_PRESET['steps'],
+                'steps' => selected_generation_steps(),
                 'cfg' => GENERATION_PRESET['cfg_scale'],
                 'sampler_name' => 'dpmpp_2m',
                 'scheduler' => 'karras',
@@ -1153,34 +1564,154 @@ function comfyui_a1111_hires_workflow(array $row): array
     ];
 }
 
+function comfyui_flux_direct_workflow(array $row, array $descriptor): array
+{
+    $width = (int) $row['width'];
+    $height = (int) $row['height'];
+    $seed = random_int(0, 0xffffffffffff);
+    $prompt = (string) $row['prompt'];
+    $negativePrompt = (string) ($row['negative_prompt'] ?? '');
+
+    return [
+        '1' => [
+            'class_type' => 'UNETLoader',
+            'inputs' => [
+                'unet_name' => $descriptor['name'],
+                'weight_dtype' => 'default',
+            ],
+        ],
+        '2' => [
+            'class_type' => 'ModelSamplingFlux',
+            'inputs' => [
+                'model' => ['1', 0],
+                'max_shift' => FLUX_PRESET['max_shift'],
+                'base_shift' => FLUX_PRESET['base_shift'],
+                'width' => $width,
+                'height' => $height,
+            ],
+        ],
+        '3' => [
+            'class_type' => 'DualCLIPLoader',
+            'inputs' => [
+                'clip_name1' => COMFYUI_FLUX_CLIP_L,
+                'clip_name2' => COMFYUI_FLUX_T5,
+                'type' => 'flux',
+            ],
+        ],
+        '4' => [
+            'class_type' => 'VAELoader',
+            'inputs' => [
+                'vae_name' => COMFYUI_FLUX_VAE,
+            ],
+        ],
+        '5' => [
+            'class_type' => 'CLIPTextEncodeFlux',
+            'inputs' => [
+                'clip' => ['3', 0],
+                'clip_l' => $prompt,
+                't5xxl' => $prompt,
+                'guidance' => FLUX_PRESET['guidance'],
+            ],
+        ],
+        '6' => [
+            'class_type' => 'CLIPTextEncodeFlux',
+            'inputs' => [
+                'clip' => ['3', 0],
+                'clip_l' => $negativePrompt,
+                't5xxl' => $negativePrompt,
+                'guidance' => FLUX_PRESET['guidance'],
+            ],
+        ],
+        '7' => [
+            'class_type' => 'EmptySD3LatentImage',
+            'inputs' => [
+                'width' => $width,
+                'height' => $height,
+                'batch_size' => 1,
+            ],
+        ],
+        '8' => [
+            'class_type' => 'KSampler',
+            'inputs' => [
+                'model' => ['2', 0],
+                'seed' => $seed,
+                'steps' => selected_generation_steps(),
+                'cfg' => FLUX_PRESET['cfg_scale'],
+                'sampler_name' => FLUX_PRESET['sampler_name'],
+                'scheduler' => FLUX_PRESET['scheduler'],
+                'positive' => ['5', 0],
+                'negative' => ['6', 0],
+                'latent_image' => ['7', 0],
+                'denoise' => 1,
+            ],
+        ],
+        '9' => [
+            'class_type' => 'VAEDecodeTiled',
+            'inputs' => [
+                'samples' => ['8', 0],
+                'vae' => ['4', 0],
+                'tile_size' => 512,
+                'overlap' => 64,
+                'temporal_size' => 64,
+                'temporal_overlap' => 8,
+            ],
+        ],
+        '10' => [
+            'class_type' => 'SaveImage',
+            'inputs' => [
+                'images' => ['9', 0],
+                'filename_prefix' => 'row-' . (int) $row['index'],
+            ],
+        ],
+    ];
+}
+
 function comfyui_generation_metadata(array $row, array $workflow): array
 {
-    $firstPass = is_array($workflow['5']['inputs'] ?? null) ? $workflow['5']['inputs'] : [];
-    $hiresPass = is_array($workflow['11']['inputs'] ?? null) ? $workflow['11']['inputs'] : [];
+    $descriptor = comfyui_model_descriptor();
+    $firstPassNode = comfyui_first_sampler_node($workflow);
+    $hiresPassNode = comfyui_hires_sampler_node($workflow);
+    $firstPass = is_array($workflow[$firstPassNode]['inputs'] ?? null) ? $workflow[$firstPassNode]['inputs'] : [];
+    $hiresPass = $hiresPassNode !== null && is_array($workflow[$hiresPassNode]['inputs'] ?? null)
+        ? $workflow[$hiresPassNode]['inputs']
+        : [];
+    $hiresEnabled = $hiresPassNode !== null;
+    $outputWidth = $hiresEnabled ? (int) $row['width'] * 2 : (int) $row['width'];
+    $outputHeight = $hiresEnabled ? (int) $row['height'] * 2 : (int) $row['height'];
 
     return [
         'batch_sd_generator' => [
             'generator' => 'ComfyUI',
             'row_index' => (int) $row['index'],
-            'model' => selected_model('comfyui'),
+            'model' => $descriptor['name'],
+            'model_type' => $descriptor['type'],
+            'model_value' => $descriptor['value'],
             'prompt' => (string) $row['prompt'],
             'negative_prompt' => (string) ($row['negative_prompt'] ?? ''),
+            'orientation' => (string) ($row['orientation'] ?? orientation_for_size((int) $row['width'], (int) $row['height'])),
+            'stored_width' => (int) ($row['stored_width'] ?? $row['width']),
+            'stored_height' => (int) ($row['stored_height'] ?? $row['height']),
             'width' => (int) $row['width'],
             'height' => (int) $row['height'],
-            'output_width' => (int) $row['width'] * 2,
-            'output_height' => (int) $row['height'] * 2,
+            'output_width' => $outputWidth,
+            'output_height' => $outputHeight,
             'seed' => (int) ($firstPass['seed'] ?? 0),
-            'steps' => (int) ($firstPass['steps'] ?? GENERATION_PRESET['steps']),
+            'steps' => (int) ($firstPass['steps'] ?? selected_generation_steps()),
             'sampler_name' => (string) ($firstPass['sampler_name'] ?? 'dpmpp_2m'),
             'scheduler' => (string) ($firstPass['scheduler'] ?? 'karras'),
             'cfg_scale' => (float) ($firstPass['cfg'] ?? GENERATION_PRESET['cfg_scale']),
-            'hires' => [
+            'safety_checker' => 'disabled',
+            'hires' => $hiresEnabled ? [
+                'enabled' => true,
                 'scale' => GENERATION_PRESET['hr_scale'],
                 'upscaler' => COMFYUI_UPSCALER_MODEL,
                 'steps' => (int) ($hiresPass['steps'] ?? GENERATION_PRESET['hr_second_pass_steps']),
                 'denoising_strength' => (float) ($hiresPass['denoise'] ?? GENERATION_PRESET['denoising_strength']),
                 'vae_encode' => 'VAEEncodeTiled',
                 'vae_decode' => 'VAEDecodeTiled',
+            ] : [
+                'enabled' => false,
+                'reason' => 'Desactivado para modelos diffusion/Flux',
             ],
             'created_at' => date(DATE_ATOM),
         ],

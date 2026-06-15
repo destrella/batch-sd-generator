@@ -75,8 +75,8 @@ db();
                     <label class="field">
                         <span>Relación de aspecto</span>
                         <select id="aspect-ratio" name="aspect_ratio" required>
-                            <option value="3:4">3:4 · alto 800px</option>
-                            <option value="4:3">4:3 · ancho 800px</option>
+                            <option value="vertical">Vertical</option>
+                            <option value="horizontal">Horizontal</option>
                         </select>
                     </label>
                 </div>
@@ -120,8 +120,12 @@ db();
                         <strong id="webui-output"></strong>
                     </div>
                     <div>
-                        <span>Preset</span>
+                        <span>Receta</span>
                         <strong id="generation-preset"></strong>
+                        <div class="steps-control">
+                            <input id="generation-steps" type="range" min="6" max="50" step="1" value="40" aria-label="Pasos de generación">
+                            <output id="generation-steps-value" for="generation-steps">40 pasos</output>
+                        </div>
                     </div>
                 </div>
                 <p class="status-note" id="webui-status-note"></p>
@@ -308,8 +312,8 @@ db();
                 <label class="field">
                         <span>Relación de aspecto</span>
                         <select id="edit-aspect-ratio" required>
-                            <option value="3:4">3:4 · alto 800px</option>
-                            <option value="4:3">4:3 · ancho 800px</option>
+                            <option value="vertical">Vertical</option>
+                            <option value="horizontal">Horizontal</option>
                         </select>
                 </label>
                 <label class="check-field edit-check">

@@ -48,6 +48,7 @@ function action_state(): void
         'settings' => app_settings_read(),
         'generators' => generator_options_for_client(),
         'dimension_options' => dimension_options_for_client(),
+        'generation_state' => generation_state_read(),
     ]);
 }
 

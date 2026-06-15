@@ -103,6 +103,7 @@ function app_settings_defaults(): array
             'a1111' => MODEL_CHECKPOINT,
             'comfyui' => COMFYUI_MODEL_CHECKPOINT,
         ],
+        'steps' => GENERATION_PRESET['steps'],
     ];
 }
 
@@ -128,6 +129,7 @@ function app_settings_read(): array
 
     $models = is_array($stored['models'] ?? null) ? $stored['models'] : [];
     $mergedModels = $defaults['models'];
+    $steps = sanitize_generation_steps($stored['steps'] ?? $defaults['steps']);
 
     foreach (GENERATOR_KEYS as $generator) {
         $model = trim((string) ($models[$generator] ?? ''));
@@ -140,6 +142,7 @@ function app_settings_read(): array
     return [
         'selected_generator' => $selected,
         'models' => $mergedModels,
+        'steps' => $steps,
     ];
 }
 
@@ -153,6 +156,7 @@ function app_settings_write(array $settings): array
     $selected = require_generator((string) ($settings['selected_generator'] ?? $defaults['selected_generator']));
     $models = is_array($settings['models'] ?? null) ? $settings['models'] : [];
     $mergedModels = $defaults['models'];
+    $steps = sanitize_generation_steps($settings['steps'] ?? $defaults['steps']);
 
     foreach (GENERATOR_KEYS as $generator) {
         $model = trim((string) ($models[$generator] ?? ''));
@@ -165,6 +169,7 @@ function app_settings_write(array $settings): array
     $clean = [
         'selected_generator' => $selected,
         'models' => $mergedModels,
+        'steps' => $steps,
     ];
 
     $tmp = APP_SETTINGS_PATH . '.tmp';
@@ -192,7 +197,22 @@ function app_settings_update(array $payload): array
         $settings['models'][$settings['selected_generator']] = $model;
     }
 
+    if (array_key_exists('steps', $payload)) {
+        $settings['steps'] = sanitize_generation_steps($payload['steps']);
+    }
+
     return app_settings_write($settings);
+}
+
+function sanitize_generation_steps(mixed $value): int
+{
+    $steps = filter_var($value, FILTER_VALIDATE_INT);
+
+    if ($steps === false) {
+        $steps = GENERATION_PRESET['steps'];
+    }
+
+    return max(GENERATION_STEPS_MIN, min(GENERATION_STEPS_MAX, (int) $steps));
 }
 
 function selected_generator(): string
@@ -208,40 +228,95 @@ function selected_model(?string $generator = null): string
     return (string) ($settings['models'][$generator] ?? app_settings_defaults()['models'][$generator]);
 }
 
+function selected_generation_steps(): int
+{
+    return (int) app_settings_read()['steps'];
+}
+
 function dimension_profiles(): array
 {
     return [
-        '3:4' => [
-            'label' => 'Legacy vertical · 600×800',
+        'vertical' => [
+            'label' => 'Vertical',
             'width' => 600,
             'height' => 800,
+            'orientation' => 'vertical',
         ],
-        '4:3' => [
-            'label' => 'Legacy horizontal · 800×600',
+        'horizontal' => [
+            'label' => 'Horizontal',
             'width' => 800,
             'height' => 600,
-        ],
-        'cyberrealistic-portrait' => [
-            'label' => 'Cyberrealistic vertical · 896×1152',
-            'width' => 896,
-            'height' => 1152,
-        ],
-        'cyberrealistic-landscape' => [
-            'label' => 'Cyberrealistic horizontal · 1152×896',
-            'width' => 1152,
-            'height' => 896,
-        ],
-        'flux-portrait' => [
-            'label' => 'Flux vertical · 832×1216',
-            'width' => 832,
-            'height' => 1216,
-        ],
-        'flux-landscape' => [
-            'label' => 'Flux horizontal · 1216×832',
-            'width' => 1216,
-            'height' => 832,
+            'orientation' => 'horizontal',
         ],
     ];
+}
+
+function legacy_dimension_profiles(): array
+{
+    return [
+        '3:4' => ['orientation' => 'vertical'],
+        '4:3' => ['orientation' => 'horizontal'],
+        'cyberrealistic-portrait' => ['orientation' => 'vertical'],
+        'cyberrealistic-landscape' => ['orientation' => 'horizontal'],
+        'flux-portrait' => ['orientation' => 'vertical'],
+        'flux-landscape' => ['orientation' => 'horizontal'],
+    ];
+}
+
+function recommended_model_dimensions(string $model, string $orientation): array
+{
+    $orientation = normalize_orientation($orientation);
+    $model = strtolower($model);
+
+    if (str_contains($model, 'flux') || str_starts_with($model, 'diffusion:')) {
+        return $orientation === 'horizontal' ? [1216, 832] : [832, 1216];
+    }
+
+    return $orientation === 'horizontal' ? [1152, 896] : [896, 1152];
+}
+
+function normalize_orientation(string $value): string
+{
+    $value = trim($value);
+    $normalized = strtolower($value);
+    $profiles = dimension_profiles() + legacy_dimension_profiles();
+
+    if (isset($profiles[$normalized])) {
+        return (string) $profiles[$normalized]['orientation'];
+    }
+
+    if (in_array($normalized, ['portrait', 'vertical'], true)) {
+        return 'vertical';
+    }
+
+    if (in_array($normalized, ['landscape', 'horizontal'], true)) {
+        return 'horizontal';
+    }
+
+    throw new InvalidArgumentException('Relacion de aspecto invalida.');
+}
+
+function orientation_for_size(int $width, int $height): string
+{
+    return $width > $height ? 'horizontal' : 'vertical';
+}
+
+function orientation_label(string $orientation): string
+{
+    return normalize_orientation($orientation) === 'horizontal' ? 'Horizontal' : 'Vertical';
+}
+
+function orientation_label_for_size(int $width, int $height): string
+{
+    return orientation_label(orientation_for_size($width, $height));
+}
+
+function marker_dimensions_for_orientation(string $orientation): array
+{
+    $orientation = normalize_orientation($orientation);
+    $profile = dimension_profiles()[$orientation];
+
+    return [(int) $profile['width'], (int) $profile['height']];
 }
 
 function dimension_options_for_client(): array
@@ -262,24 +337,12 @@ function dimension_options_for_client(): array
 
 function aspect_dimensions(string $aspect): array
 {
-    $profiles = dimension_profiles();
-
-    if (!isset($profiles[$aspect])) {
-        throw new InvalidArgumentException('Relacion de aspecto invalida.');
-    }
-
-    return [(int) $profiles[$aspect]['width'], (int) $profiles[$aspect]['height']];
+    return marker_dimensions_for_orientation($aspect);
 }
 
 function dimension_value_for_size(int $width, int $height): string
 {
-    foreach (dimension_profiles() as $value => $profile) {
-        if ((int) $profile['width'] === $width && (int) $profile['height'] === $height) {
-            return $value;
-        }
-    }
-
-    return $width > $height ? '4:3' : '3:4';
+    return orientation_for_size($width, $height);
 }
 
 function normalize_prompt_part(string $text): string
@@ -322,21 +385,48 @@ function automatic1111_output_dir(): string
 function generation_preset_for_client(?string $generator = null): array
 {
     $generator = $generator === null ? selected_generator() : require_generator($generator);
+    $model = selected_model($generator);
+    $isFlux = $generator === 'comfyui' && model_uses_flux_workflow($model);
+    $sampler = $isFlux ? FLUX_PRESET['sampler_name'] : GENERATION_PRESET['sampler_name'];
+    $scheduler = $isFlux ? FLUX_PRESET['scheduler'] : GENERATION_PRESET['scheduler'];
+    $cfgScale = $isFlux ? FLUX_PRESET['cfg_scale'] : GENERATION_PRESET['cfg_scale'];
+    $hiresEnabled = !$isFlux;
+    $description = $isFlux
+        ? 'Flux directo · Euler · Simple · CFG ' . format_setting_number((float) $cfgScale) . ' · guidance ' . format_setting_number((float) FLUX_PRESET['guidance']) . ' · sin hires.fix'
+        : 'SD hires.fix · DPM++ 2M · Karras · CFG ' . format_setting_number((float) $cfgScale) . ' · 2x ' . GENERATION_PRESET['hr_upscaler'] . ' · ' . GENERATION_PRESET['hr_second_pass_steps'] . ' pasos';
 
     return [
         'generator' => $generator,
         'generator_label' => generator_label($generator),
-        'model' => selected_model($generator),
-        'steps' => GENERATION_PRESET['steps'],
-        'sampler' => GENERATION_PRESET['sampler_name'],
-        'schedule_type' => GENERATION_PRESET['scheduler'],
-        'cfg_scale' => GENERATION_PRESET['cfg_scale'],
+        'model' => $model,
+        'steps' => selected_generation_steps(),
+        'steps_min' => GENERATION_STEPS_MIN,
+        'steps_max' => GENERATION_STEPS_MAX,
+        'sampler' => $sampler,
+        'schedule_type' => $scheduler,
+        'cfg_scale' => $cfgScale,
+        'guidance' => $isFlux ? FLUX_PRESET['guidance'] : null,
+        'workflow' => $isFlux ? 'flux_direct' : 'sd_hires_fix',
+        'description' => $description,
         'denoising_strength' => GENERATION_PRESET['denoising_strength'],
-        'hires_upscale' => GENERATION_PRESET['hr_scale'],
-        'hires_upscaler' => GENERATION_PRESET['hr_upscaler'],
-        'hires_steps' => GENERATION_PRESET['hr_second_pass_steps'],
+        'hires_enabled' => $hiresEnabled,
+        'hires_upscale' => $hiresEnabled ? GENERATION_PRESET['hr_scale'] : null,
+        'hires_upscaler' => $hiresEnabled ? GENERATION_PRESET['hr_upscaler'] : null,
+        'hires_steps' => $hiresEnabled ? GENERATION_PRESET['hr_second_pass_steps'] : null,
         'output_dir' => $generator === 'comfyui' ? comfyui_output_dir() : automatic1111_output_dir(),
     ];
+}
+
+function model_uses_flux_workflow(string $model): bool
+{
+    $normalized = strtolower(trim($model));
+
+    return str_starts_with($normalized, 'diffusion:') || str_contains($normalized, 'flux');
+}
+
+function format_setting_number(float $value): string
+{
+    return rtrim(rtrim(number_format($value, 2, '.', ''), '0'), '.');
 }
 
 function comfyui_output_dir(): string
